@@ -267,17 +267,65 @@ local BarDecaying = false
 local LastBarProgress = 0
 
 
-local RayParams = RaycastParams.new()
-RayParams.FilterType = Enum.RaycastFilterType.Exclude
+local function GetWindowModel(part)
+	local cur = part
+	while cur and cur ~= workspace do
+		if cur:IsA("Model") and (cur.Name == "Windows" or cur.Name == "Window" or cur.Name == "Window_Tall") then
+			return cur
+		end
+		cur = cur.Parent
+	end
+	return part.Parent
+end
+
+-- true nếu có vật cản thật sự giữa origin và targetPos
+local function IsBlocked(origin, targetPos, ignoreList)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local ignore = table.clone(ignoreList)
+	params.FilterDescendantsInstances = ignore
+
+	for _ = 1, 12 do
+		local dir = targetPos - origin
+		local result = workspace:Raycast(origin, dir, params)
+
+		if not result then
+			return false -- tia tới được player, không bị chắn
+		end
+
+		local hit = result.Instance
+
+		-- bỏ qua part trong suốt / không va chạm (kính, hiệu ứng, trigger...)
+		if hit.CanCollide and hit.Transparency < 0.9 then
+			return true -- bị vật thể chắn
+		end
+
+		table.insert(ignore, hit)
+		params.FilterDescendantsInstances = ignore
+		origin = result.Position
+	end
+
+	return true
+end
 
 local function IsInStormRange(hrp)
 	if HitboxDisabled then
 		return false
 	end
 
-	RayParams.FilterDescendantsInstances = {
-		LocalPlayer.Character
-	}
+	local char = LocalPlayer.Character
+	if not char then
+		return false
+	end
+
+	-- các điểm trên người để kiểm tra (hở 1 phần cũng tính)
+	local checkPoints = { hrp.Position }
+	local head = char:FindFirstChild("Head")
+	if head then
+		table.insert(checkPoints, head.Position)
+	end
 
 	for _, light in ipairs(WindowLights) do
 		if light.Parent and light.Enabled then
@@ -296,27 +344,17 @@ local function IsInStormRange(hrp)
 					local forward = part.CFrame.LookVector
 
 					local angle = math.deg(
-						math.acos(
-							math.clamp(forward:Dot(direction), -1, 1)
-						)
+						math.acos(math.clamp(forward:Dot(direction), -1, 1))
 					)
 
 					if angle <= light.Angle / 2.5 then
-						
-						local ray = workspace:Raycast(
-							part.Position,
-							offset,
-							RayParams
-						)
+						-- bỏ qua: nhân vật + toàn bộ model cửa sổ (kính, khung, skybox)
+						local ignore = { char, GetWindowModel(part) }
 
-						if not ray then
-							return true
-						end
-
-						local hit = ray.Instance
-
-						if hit:IsDescendantOf(part.Parent) then
-							return true
+						for _, point in ipairs(checkPoints) do
+							if not IsBlocked(part.Position, point, ignore) then
+								return true
+							end
 						end
 					end
 				end
