@@ -2,29 +2,256 @@ local Debris = game:GetService("Debris")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
-local TweenService = game:GetService("TweenService")
+local RealTweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
 
+------------------------------------------------------------------
+-- CEASE SYSTEM
+-- getgenv().CeaseStop = true  -> đóng băng toàn bộ
+-- getgenv().CeaseStop = false / nil -> chạy lại
+------------------------------------------------------------------
+local AllTweens = setmetatable({}, {__mode = "k"}) -- [tween] = props
+local PausedTweens = {}
+local Tracked = setmetatable({}, {__mode = "k"})
+local Saved = { Sound = {}, Particle = {}, Track = {} }
+local CeaseActive = false
+local CeaseToken = 0
+
+-- Proxy: mọi TweenService:Create của script đều được ghi nhận để pause được
+local TweenService = setmetatable({}, {
+	__index = function(_, key)
+		if key == "Create" then
+			return function(_, inst, info, props)
+				local tw = RealTweenService:Create(inst, info, props)
+				AllTweens[tw] = props
+				return tw
+			end
+		end
+		local v = RealTweenService[key]
+		if typeof(v) == "function" then
+			return function(_, ...)
+				return v(RealTweenService, ...)
+			end
+		end
+		return v
+	end
+})
+
+local function TrackInstance(inst)
+	if inst then Tracked[inst] = true end
+	return inst
+end
+
+-- Các hàm wait "biết đóng băng" (thời gian lúc freeze KHÔNG bị tính)
+local function CHeartbeat()
+	local dt = RunService.Heartbeat:Wait()
+	if CeaseActive then
+		repeat RunService.Heartbeat:Wait() until not CeaseActive
+		return 1 / 60
+	end
+	return dt
+end
+
+local function CRender()
+	local dt = RunService.RenderStepped:Wait()
+	if CeaseActive then
+		repeat RunService.Heartbeat:Wait() until not CeaseActive
+		return 1 / 60
+	end
+	return dt
+end
+
+local function CWait(t)
+	if not t or t <= 0 then
+		CHeartbeat()
+		return true
+	end
+	local elapsed = 0
+	while elapsed < t do
+		elapsed += CHeartbeat()
+	end
+	return true
+end
+
+-- Thay cho Debris:AddItem (Debris vẫn đếm giờ khi freeze)
+local function CDebris(inst, t)
+	task.spawn(function()
+		CWait(t)
+		if inst and inst.Parent then
+			inst:Destroy()
+		end
+	end)
+end
+
+local FREEZE_INFO = TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+local RESUME_INFO = TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+
+local function TweenNumber(from, to, info, callback)
+	local v = Instance.new("NumberValue")
+	v.Value = from
+	v.Changed:Connect(callback)
+	local tw = RealTweenService:Create(v, info, {Value = to})
+	tw.Completed:Connect(function()
+		v:Destroy()
+	end)
+	tw:Play()
+end
+
+local function CollectTargets()
+	local sounds, particles, tracks = {}, {}, {}
+
+	local function scan(i)
+		if i:IsA("Sound") then
+			sounds[i] = true
+		elseif i:IsA("ParticleEmitter") then
+			particles[i] = true
+		elseif i:IsA("Animator") then
+			for _, tr in next, i:GetPlayingAnimationTracks() do
+				tracks[tr] = true
+			end
+		end
+	end
+
+	for root in next, Tracked do
+		scan(root)
+		for _, d in next, root:GetDescendants() do
+			scan(d)
+		end
+	end
+
+	return sounds, particles, tracks
+end
+
+local function ApplyCease()
+	CeaseActive = true
+	CeaseToken += 1
+
+	-- 1) Pause mọi tween của script
+	for tw in next, AllTweens do
+		if tw.PlaybackState == Enum.PlaybackState.Playing then
+			tw:Pause()
+			PausedTweens[tw] = true
+		end
+	end
+
+	-- 2) Sound -> PlaybackSpeed 0, Particle -> TimeScale 0, Animation -> Speed 0 (0.5s)
+	local sounds, particles, tracks = CollectTargets()
+
+	for s in next, sounds do
+		if Saved.Sound[s] == nil then Saved.Sound[s] = s.PlaybackSpeed end
+		RealTweenService:Create(s, FREEZE_INFO, {PlaybackSpeed = 0}):Play()
+	end
+
+	for p in next, particles do
+		if Saved.Particle[p] == nil then Saved.Particle[p] = p.TimeScale end
+		RealTweenService:Create(p, FREEZE_INFO, {TimeScale = 0}):Play()
+	end
+
+	for tr in next, tracks do
+		if Saved.Track[tr] == nil then Saved.Track[tr] = tr.Speed end
+		TweenNumber(tr.Speed, 0, FREEZE_INFO, function(val)
+			pcall(tr.AdjustSpeed, tr, val)
+		end)
+	end
+end
+
+local function ReleaseCease()
+	CeaseToken += 1
+	local token = CeaseToken
+
+	-- 1) Bật lại loop
+	CeaseActive = false
+
+	-- 2) Resume tween đã pause.
+	--    Tween có PlaybackSpeed sẽ resume SAU khi sound hồi xong (0.8s) để không giành quyền với tween hồi phục.
+	for tw in next, PausedTweens do
+		local props = AllTweens[tw]
+		if props and props.PlaybackSpeed ~= nil then
+			task.delay(0.8, function()
+				if token == CeaseToken and not CeaseActive and PausedTweens[tw] then
+					PausedTweens[tw] = nil
+					pcall(tw.Play, tw)
+				end
+			end)
+		else
+			PausedTweens[tw] = nil
+			pcall(tw.Play, tw)
+		end
+	end
+
+	-- 3) Tween mọi thứ về giá trị gốc (0.8s)
+	for s, orig in next, Saved.Sound do
+		pcall(function()
+			RealTweenService:Create(s, RESUME_INFO, {PlaybackSpeed = orig}):Play()
+		end)
+	end
+	for p, orig in next, Saved.Particle do
+		pcall(function()
+			RealTweenService:Create(p, RESUME_INFO, {TimeScale = orig}):Play()
+		end)
+	end
+	for tr, orig in next, Saved.Track do
+		TweenNumber(tr.Speed, orig, RESUME_INFO, function(val)
+			pcall(tr.AdjustSpeed, tr, val)
+		end)
+	end
+
+	-- 4) Dọn bảng lưu (bỏ qua nếu giữa chừng bị freeze lại)
+	task.delay(0.9, function()
+		if token == CeaseToken and not CeaseActive then
+			Saved.Sound, Saved.Particle, Saved.Track = {}, {}, {}
+		end
+	end)
+end
+
+local CeaseWatcherRunning = false
+
+-- Kiểm tra getgenv().CeaseStop liên tục từ lúc entity spawn đến khi biến mất
+local function StartCeaseWatcher(model)
+	if CeaseWatcherRunning then return end
+	CeaseWatcherRunning = true
+
+	task.spawn(function()
+		while model and model.Parent do
+			local want = getgenv().CeaseStop == true
+			if want and not CeaseActive then
+				ApplyCease()
+			elseif not want and CeaseActive then
+				ReleaseCease()
+			end
+			RunService.Heartbeat:Wait() -- watcher dùng wait thật
+		end
+
+		if CeaseActive then
+			ReleaseCease()
+		end
+		CeaseWatcherRunning = false
+	end)
+end
+
+------------------------------------------------------------------
+-- SCRIPT GỐC
+------------------------------------------------------------------
 local speed
 
 if getgenv().FasterTrouble then
-speed = 1.25
+	speed = 1.25
 else
-speed = 1
+	speed = 1
 end
 
 local function GetGitSound(GithubSnd, SoundName)
-			local url = GithubSnd
-			if not isfile(SoundName .. ".mp3") then
-				writefile(SoundName .. ".mp3", game:HttpGet(url))
-			end
-			local sound = Instance.new("Sound")
-			sound.SoundId = (getcustomasset or getsynasset)(SoundName .. ".mp3")
-			return sound
-		end
-		
-		local endfinished = GetGitSound("https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/shocker%20finish%20attack%20(1).mp3?raw=true", "ppclkkjsjsjhxjkxk")
-		local flyinnggg = GetGitSound("https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/virtual_vibes-electric-shock-404227%20(1).mp3?raw=true", "pppvplkdkjwjkkkc")
+	local url = GithubSnd
+	if not isfile(SoundName .. ".mp3") then
+		writefile(SoundName .. ".mp3", game:HttpGet(url))
+	end
+	local sound = Instance.new("Sound")
+	sound.SoundId = (getcustomasset or getsynasset)(SoundName .. ".mp3")
+	return sound
+end
+
+local endfinished = GetGitSound("https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/shocker%20finish%20attack%20(1).mp3?raw=true", "ppclkkjsjsjhxjkxk")
+local flyinnggg = GetGitSound("https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/virtual_vibes-electric-shock-404227%20(1).mp3?raw=true", "pppvplkdkjwjkkkc")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -37,9 +264,9 @@ local function LoadModel(file, url)
 end
 
 local ShockerTemplate = LoadModel(
-		"shoocokkkdd",
-		"https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/Place_131351567799504_Model_Shocknjder_1788101823.txt"
-	)
+	"shoocokkkdd",
+	"https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/Place_131351567799504_Model_Shocknjder_1788101823.txt"
+)
 
 local LiveModifiers = ReplicatedStorage:WaitForChild("LiveModifiers")
 
@@ -99,9 +326,10 @@ local function EndShocker(model, parent, hitbox)
 	endSound.RollOffMaxDistance = 100
 	endSound.RollOffMode = Enum.RollOffMode.InverseTapered
 	endSound.Parent = parent
+	TrackInstance(endSound)
 	endSound:Play()
 
-	Debris:AddItem(endSound, 5)
+	CDebris(endSound, 5)
 
 	local lights = {}
 	local playingSounds = {}
@@ -121,7 +349,7 @@ local function EndShocker(model, parent, hitbox)
 		end
 	end
 
-	task.wait(0.01)
+	CWait(0.01)
 
 	if not model.Parent then
 		return
@@ -160,7 +388,7 @@ local function EndShocker(model, parent, hitbox)
 		end
 	end
 
-	task.wait(0.65)
+	CWait(0.65)
 
 	if model.Parent then
 		for _, obj in ipairs(model:GetDescendants()) do
@@ -250,6 +478,9 @@ local function HookShocker(model, target)
 	attackSound.RollOffMode = Enum.RollOffMode.InverseTapered
 	attackSound.Parent = base
 
+	TrackInstance(attackSound)
+	TrackInstance(horrorScream) -- sau này bị chuyển sang SoundService
+
 	local currentPosition = model:GetPivot().Position
 
 	local hitbox = Instance.new("Part")
@@ -320,7 +551,7 @@ local function HookShocker(model, target)
 			return
 		end
 
-		local dt = RunService.RenderStepped:Wait()
+		local dt = CRender()
 		elapsed += dt
 
 		local targetPosition = target:GetPivot().Position
@@ -455,7 +686,7 @@ local function HookShocker(model, target)
 	horrorScream.Parent = SoundService
 	horrorScream:Play()
 
-	Debris:AddItem(
+	CDebris(
 		horrorScream,
 		math.max(
 			horrorScream.TimeLength,
@@ -487,7 +718,7 @@ local function HookShocker(model, target)
 			return
 		end
 
-		local dt = RunService.RenderStepped:Wait()
+		local dt = CRender()
 		elapsedAttack += dt
 
 		local alpha = math.clamp(
@@ -550,6 +781,9 @@ Character = getCharacter()
 local shocker = SpawnShocker(Character)
 
 if shocker then
+	TrackInstance(shocker)
+	StartCeaseWatcher(shocker) -- bắt đầu check getgenv().CeaseStop từ lúc spawn
+
 	task.spawn(function()
 		HookShocker(
 			shocker,
