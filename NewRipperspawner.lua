@@ -10,8 +10,204 @@ local stopHitbox = false
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
+local RealRunService = game:GetService("RunService")
+local RealTweenService = game:GetService("TweenService")
+local realTask = task
+
+local Cease = {
+	active = false,
+	gen = 0,
+	tracked = {},      -- [Instance] = true : đồ do script tạo
+	saved = {},        -- [Instance] = {prop, value}
+	physics = {},      -- [BasePart] = {linear, angular}
+	tweens = {},       -- tween của script
+	pausedTweens = {},
+	shakers = {},      -- CameraShaker tự tạo
+	shakes = {},       -- [shakeInstance] = magnitude gốc (false = chưa lưu)
+}
+
+function Cease.IsOn()
+	return Cease.active or getgenv().CeaseStop == true
+end
+
+function Cease.Gate()
+	while Cease.IsOn() do realTask.wait() end
+end
+
+-- thời gian bị dừng KHÔNG được tính vào thời gian chờ
+function Cease.Wait(t)
+	t = t or 0
+	local total = 0
+	repeat
+		local dt = realTask.wait()
+		if not Cease.IsOn() then total += dt end
+	until total >= t and not Cease.IsOn()
+	return total
+end
+
+function Cease.Delay(t, fn, ...)
+	return realTask.spawn(function(...)
+		Cease.Wait(t)
+		fn(...)
+	end, ...)
+end
+
+function Cease.Track(inst)
+	if not inst or Cease.tracked[inst] then return inst end
+	Cease.tracked[inst] = true
+	inst.Destroying:Once(function()
+		Cease.tracked[inst] = nil
+	end)
+	return inst
+end
+
+local function RegisterTween(tw)
+	Cease.tweens[tw] = true
+	tw.Completed:Once(function()
+		Cease.tweens[tw] = nil
+	end)
+end
+
+local function Freeze()
+	Cease.active = true
+	Cease.gen += 1
+
+	for tw in pairs(Cease.tweens) do
+		if tw.PlaybackState == Enum.PlaybackState.Playing then
+			tw:Pause()
+			Cease.pausedTweens[tw] = true
+		end
+	end
+
+	local info = TweenInfo.new(0.5, Enum.EasingStyle.Linear)
+
+	for root in pairs(Cease.tracked) do
+		local list = root:GetDescendants()
+		table.insert(list, root)
+
+		for _, v in ipairs(list) do
+			local prop = (v:IsA("Sound") and "PlaybackSpeed")
+				or (v:IsA("ParticleEmitter") and "TimeScale")
+
+			if prop then
+				-- chỉ lưu 1 lần, tránh lưu nhầm số 0 khi bật/tắt liên tục
+				if not Cease.saved[v] then
+					Cease.saved[v] = {prop, v[prop]}
+				end
+				RealTweenService:Create(v, info, {[prop] = 0}):Play()
+			elseif v:IsA("BasePart") and not v.Anchored then
+				Cease.physics[v] = {v.AssemblyLinearVelocity, v.AssemblyAngularVelocity}
+				v.Anchored = true
+			end
+		end
+	end
+
+	for s in pairs(Cease.shakers) do
+		s:Stop()
+	end
+
+	for shake, mag in pairs(Cease.shakes) do
+		if not mag then Cease.shakes[shake] = shake.Magnitude end
+		shake.Magnitude = 0
+	end
+end
+
+local function Unfreeze()
+	Cease.gen += 1
+	local gen = Cease.gen
+	local info = TweenInfo.new(0.8, Enum.EasingStyle.Linear)
+
+	for v, data in pairs(Cease.saved) do
+		if v.Parent then
+			RealTweenService:Create(v, info, {[data[1]] = data[2]}):Play()
+		end
+	end
+
+	realTask.wait(0.8)
+	-- bị bật CeaseStop lại trong lúc đang khôi phục thì bỏ qua
+	if gen ~= Cease.gen or getgenv().CeaseStop == true then return end
+
+	for part, vel in pairs(Cease.physics) do
+		if part.Parent then
+			part.Anchored = false
+			part.AssemblyLinearVelocity = vel[1]
+			part.AssemblyAngularVelocity = vel[2]
+		end
+	end
+
+	for s in pairs(Cease.shakers) do
+		s:Start()
+	end
+
+	for shake, mag in pairs(Cease.shakes) do
+		if mag then
+			shake.Magnitude = mag
+			Cease.shakes[shake] = false
+		end
+	end
+
+	for tw in pairs(Cease.pausedTweens) do
+		RegisterTween(tw)
+		tw:Play()
+	end
+
+	table.clear(Cease.saved)
+	table.clear(Cease.physics)
+	table.clear(Cease.pausedTweens)
+	Cease.active = false
+end
+
+local wanted = false
+RealRunService.Heartbeat:Connect(function()
+	local now = getgenv().CeaseStop == true
+	if now == wanted then return end
+	wanted = now
+	if now then
+		Freeze()
+	else
+		realTask.spawn(Unfreeze)
+	end
+end)
+
+-- ===== Bọc task / RunService / TweenService =====
+-- Code cũ giữ nguyên nhưng tự động đứng lại khi CeaseStop = true
+local task = {
+	wait = Cease.Wait,
+	delay = Cease.Delay,
+	spawn = realTask.spawn,
+	defer = realTask.defer,
+}
+
+local function WrapSignal(signal)
+	return {
+		Connect = function(_, fn)
+			return signal:Connect(function(...)
+				if not Cease.IsOn() then fn(...) end
+			end)
+		end,
+		Wait = function()
+			while true do
+				local a, b = signal:Wait()
+				if not Cease.IsOn() then return a, b end
+			end
+		end,
+	}
+end
+
+local RunService = {
+	Stepped = WrapSignal(RealRunService.Stepped),
+	Heartbeat = WrapSignal(RealRunService.Heartbeat),
+	RenderStepped = WrapSignal(RealRunService.RenderStepped),
+}
+
+local TweenService = {
+	Create = function(_, ...)
+		local tw = RealTweenService:Create(...)
+		RegisterTween(tw)
+		return tw
+	end,
+}
+
 local function GetGitSound(url, name)
 	if not isfile(name .. ".mp3") then
 		writefile(name .. ".mp3", game:HttpGet(url))
@@ -19,6 +215,8 @@ local function GetGitSound(url, name)
 
 	local snd = Instance.new("Sound")
 	snd.SoundId = (getcustomasset or getsynasset)(name .. ".mp3")
+	Cease.Track(snd)
+	Cease.Gate()
 	return snd
 end
 
@@ -294,6 +492,7 @@ local function CrucifixEntity(entity: any, tool: Tool)
 	local entityPart = repentance.Entity
 	local sound = (config.Crucifixion.Resist and crucifix.SoundFail or crucifix.Sound)
 	local shaker = Modules.Main_Game.camShaker:StartShake(5, 20, 2, Vector3.new())
+	Cease.shakes[shaker] = false
 	
 	local function waitUntil(t: number)
 		repeat RunService.RenderStepped:Wait() until sound.TimePosition >= t
@@ -316,6 +515,7 @@ local function CrucifixEntity(entity: any, tool: Tool)
 	repentance.Entity.CFrame = entityPivot
 	crucifix.BodyPosition.Position = (RootPart.CFrame * CFrame.new(0.5, 3, -6)).Position
 	repentance.Parent = workspace
+	Cease.Track(repentance)
 	sound:Play()
 	
 	task.spawn(function()
@@ -378,7 +578,8 @@ local function CrucifixEntity(entity: any, tool: Tool)
 			color.Value = Color3.fromRGB(137, 207, 255)
 			local tween = TweenService:Create(color, TweenInfo.new(0.5, Enum.EasingStyle.Sine), { Value = Color3.fromRGB(255, 116, 130) })
 			tween:Play()
-			while tween.PlaybackState == Enum.PlaybackState.Playing do
+			while tween.PlaybackState ~= Enum.PlaybackState.Completed
+				and tween.PlaybackState ~= Enum.PlaybackState.Cancelled do
 				for _, d in next, repentance:GetDescendants() do
 					if d.ClassName == "Beam" then
 						d.Color = ColorSequence.new{ColorSequenceKeypoint.new(0, color.Value), ColorSequenceKeypoint.new(1, color.Value)}
@@ -422,6 +623,7 @@ local function DamagePlayer(entity: any)
 	if newHealth == 0 then
 		if #config.Death.Hints > 0 then
 			PlayerGui.MainUI.Death:GetPropertyChangedSignal("Visible"):Wait()
+			Cease.Gate()
 			local colour
 			for name, values in next, Storage.DeathTypes do
 				if table.find(values, config.Death.Type:lower()) then
@@ -543,151 +745,6 @@ end
 
 
 
-local function CeaseCheck(entity)
-	local model = entity.Model
-	local active = true
-
-	task.spawn(function()
-		while active and entity:IsAlive() do
-			if getgenv().CeaseStop == true then
-				entity:Pause()
-				model:SetAttribute("CeasePaused", true)
-
-				local sounds = {}
-				local particles = {}
-
-				for _, v in next, model:GetDescendants() do
-					if v:IsA("Sound") then
-						sounds[v] = v.PlaybackSpeed
-						TweenService:Create(v, TweenInfo.new(2), {
-							PlaybackSpeed = 0
-						}):Play()
-					elseif v:IsA("ParticleEmitter") then
-						particles[v] = v.Speed
-
-						local val = Instance.new("NumberValue")
-						local val2 = Instance.new("NumberValue")
-						val.Value = v.Speed.Min
-						val2.Value = v.Speed.Max
-
-						local function update()
-							if v.Parent then
-								v.Speed = NumberRange.new(val.Value, val2.Value)
-							end
-						end
-
-						local c1 = val.Changed:Connect(update)
-						local c2 = val2.Changed:Connect(update)
-
-						local tw1 = TweenService:Create(val, TweenInfo.new(2), {Value = 0})
-						local tw2 = TweenService:Create(val2, TweenInfo.new(2), {Value = 0})
-
-						tw1:Play()
-						tw2:Play()
-
-						task.delay(2, function()
-							c1:Disconnect()
-							c2:Disconnect()
-							val:Destroy()
-							val2:Destroy()
-						end)
-					end
-				end
-
-				while active and entity:IsAlive() and getgenv().CeaseStop == true do
-					task.wait(0.1)
-				end
-
-				if not active or not entity:IsAlive() then break end
-
-				local tweens = {}
-
-				for v, speed in next, sounds do
-					if v.Parent then
-						local tw = TweenService:Create(v, TweenInfo.new(2), {
-							PlaybackSpeed = speed
-						})
-						table.insert(tweens, tw)
-						tw:Play()
-					end
-				end
-
-				for v, speed in next, particles do
-					if v.Parent then
-						local val = Instance.new("NumberValue")
-						local val2 = Instance.new("NumberValue")
-						val.Value = v.Speed.Min
-						val2.Value = v.Speed.Max
-
-						local function update()
-							if v.Parent then
-								v.Speed = NumberRange.new(val.Value, val2.Value)
-							end
-						end
-
-						local c1 = val.Changed:Connect(update)
-						local c2 = val2.Changed:Connect(update)
-
-						local tw1 = TweenService:Create(val, TweenInfo.new(2), {
-							Value = speed.Min
-						})
-						local tw2 = TweenService:Create(val2, TweenInfo.new(2), {
-							Value = speed.Max
-						})
-
-						tw1:Play()
-						tw2:Play()
-
-						table.insert(tweens, tw1)
-						table.insert(tweens, tw2)
-
-						task.spawn(function()
-							tw2.Completed:Wait()
-							c1:Disconnect()
-							c2:Disconnect()
-							val:Destroy()
-							val2:Destroy()
-						end)
-					end
-				end
-
-				local remaining = #tweens
-				if remaining > 0 then
-					local done = Instance.new("BindableEvent")
-
-					for _, tw in next, tweens do
-						tw.Completed:Connect(function()
-							remaining -= 1
-							if remaining <= 0 then
-								done:Fire()
-							end
-						end)
-					end
-
-					done.Event:Wait()
-					done:Destroy()
-				end
-
-				if active and entity:IsAlive() and getgenv().CeaseStop ~= true then
-					model:SetAttribute("CeasePaused", false)
-					entity:Resume()
-				end
-			end
-
-			task.wait(0.1)
-		end
-	end)
-
-	return function()
-		active = false
-		if entity:IsAlive() then
-			model:SetAttribute("CeasePaused", false)
-		end
-	end
-end
-
-
-
 local function EntityMoveTo(model: Model, cframe: CFrame, speed: number)
 print("MOVETO:", model:GetAttribute("RoomExitReached"), model:GetAttribute("RipperSideroomFound"), model:GetAttribute("HitboxTriggered"))
 	local reached = false
@@ -719,6 +776,8 @@ end
 end
 
 local function Earthquake()
+	Cease.Gate()
+	Cease.Track(Assets.Earthquake.SoundEarthquake)
 	Modules.Main_Game.camShaker:ShakeOnce(4, 12, 1, 5)
 	Modules.Main_Game.camShaker:ShakeOnce(10, 2, 3, 3)
 	Assets.Earthquake.SoundEarthquake:Play()
@@ -730,6 +789,7 @@ local function Earthquake()
 		for _, v10 in Assets.Earthquake.Particles:GetChildren() do
 			local v11 = v10:Clone()
 			v11.Parent = v7
+			Cease.Track(v11)
 			v11:Emit(v9 / 10)
 			v11.Enabled = true
 			table.insert(v6, v11)
@@ -791,6 +851,7 @@ Module.Create = function(self, config: any): any?
 
     rootPart.Anchored = true
     entityModel.PrimaryPart = rootPart
+    Cease.Track(entityModel)
 
     local name = config.Entity.Name
     if typeof(name) == "string" and name ~= "" then
@@ -817,6 +878,7 @@ Module.Create = function(self, config: any): any?
             end
         end,
         RunCallback = function(self, key: string, ...: any?)
+        	Cease.Gate()
             local callback = self.Debug[key]
             if typeof(callback) == "function" then
                 local success, result = pcall(callback, ...)
@@ -1010,9 +1072,12 @@ local room = CurrentRooms:FindFirstChild(tostring(LatestRoom.Value))
 			camera.CFrame = camera.CFrame * cf
 		end)
 		s:Start()
+		Cease.shakers[s] = true
+		Cease.Delay(3, function() s:Stop() Cease.shakers[s] = nil end)
 		s:ShakeOnce(15, 11.5, 0.1, 2, 15, 0.5)
 		
 		snd.Ended:Wait()
+		Cease.Gate()
 		
 		if entity:IsAlive() then
 		entity:Pause()
@@ -1089,6 +1154,8 @@ end)
 			camera.CFrame = camera.CFrame * cf
 		end)
 		s:Start()
+		Cease.shakers[s] = true
+		Cease.Delay(3, function() s:Stop() Cease.shakers[s] = nil end)
 		s:ShakeOnce(15, 11.5, 0.1, 2, 15, 0.5)
 		return s
 	end)
@@ -1150,6 +1217,7 @@ end)
 	end
 
 	snd.Ended:Wait()
+	Cease.Gate()
 
 	if entity:IsAlive() then
 		entity:Pause()
@@ -1264,6 +1332,7 @@ task.spawn(function()
 	end
 	
 	game.ReplicatedStorage.GameData.LatestRoom.Changed:Wait()
+	Cease.Gate()
 	
 	local rooms = workspace:WaitForChild("CurrentRooms")
 local latest = game:GetService("ReplicatedStorage").GameData.LatestRoom
@@ -1294,7 +1363,6 @@ end
 -- ===== FLING OBJECT (hitbox theo entity) =====
 local attachFlingHitbox
 do
-	local Debris = game:GetService("Debris")
 
 	local TARGET_MASS = 0
 	local HITBOX_SIZE = Vector3.new(60, 60, 60)
@@ -1374,6 +1442,8 @@ do
 
 	local function shakeCollision(collision)
 		if not collision or collision.Anchored then return end
+		if collision:GetAttribute("Shaken") then return end
+		collision:SetAttribute("Shaken", true)
 
 		local mass = collision.AssemblyMass
 		local force = mass * 5
@@ -1447,6 +1517,7 @@ do
 		collision:SetAttribute("WindCollision", true)
 		collision:SetAttribute("Picked", false)
 		collision.Parent = model
+		Cease.Track(collision)
 
 		collision:GetPropertyChangedSignal("Anchored"):Connect(function()
 			if not collision.Anchored then
@@ -1503,12 +1574,13 @@ do
 		sound.Volume = 2
 		sound.RollOffMaxDistance = 130
 		sound.Parent = holder
+		Cease.Track(holder)
 		sound:Play()
 
 		sound.Ended:Once(function()
 			holder:Destroy()
 		end)
-		Debris:AddItem(holder, 20)
+		task.delay(20, function() holder:Destroy() end)
 	end
 
 		local function isFlung(model)
@@ -1667,6 +1739,7 @@ end
 -- ===== HẾT FLING OBJECT =====
 
 Module.Run = function(self, entity: any, copyEntity: boolean)
+	Cease.Gate()
 	if copyEntity == true then
 		self:Run(CloneTable(entity), false)
 		return
@@ -1684,6 +1757,7 @@ Module.Run = function(self, entity: any, copyEntity: boolean)
 	local model = entity.Model
 	local config = entity.Config
 	local debug = entity.Debug
+	Cease.Track(model)
 	local moveActive = true
 	local blaStarted = false
 local specialEntity = getgenv().RipperHiding == true
@@ -1768,6 +1842,7 @@ hidingDoor:SetAttribute("BrokeAlready", true)
 start:Play()
 start.Completed:Wait()
 GOIN.Ended:Wait()
+Cease.Gate()
 
 light:Destroy() 
 
@@ -2061,7 +2136,6 @@ end
 		end
 	end)
 
-	local stopCeaseCheck
 	local ripperDoor
 
 	model:SetAttribute("RipperSideroomFound", false)
@@ -2072,7 +2146,6 @@ end
 		local nodes = GetPathfindNodesAmbush(config)
 		if #nodes == 0 then return end
 
-		stopCeaseCheck = CeaseCheck(entity)
 
 		task.spawn(function()
 			while moveActive
@@ -2120,9 +2193,6 @@ end
 
 		moveActive = false
 
-		if stopCeaseCheck then
-			stopCeaseCheck()
-		end
 
 		if ripperDoor and entity:IsAlive()
 			and not model:GetAttribute("HitboxTriggered") then
