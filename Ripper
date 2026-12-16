@@ -1,883 +1,145 @@
---[[ __ __ _ _ ______ _ _ _ _____ __ _____ \ \ / / (_) ( ) | ____| | | (_) | / ____| \ \ / /__ \ \ \ / / _ _ __ ___ ___ _|/ ___ | |__ _ __ | |_ _| |_ _ _ | (___ _ __ __ ___ ___ __ ___ _ __ \ \ / / ) | \ \/ / | | | '_ \| \ \/ / | | | / __| | __| | '_ \| __| | __| | | | \___ \| '_ \ / _` \ \ /\ / / '_ \ / _ \ '__| \ \/ / / / \ /| |_| | | | | |> <| |_| | \__ \ | |____| | | | |_| | |_| |_| | ____) | |_) | (_| |\ V V /| | | | __/ | \ / / /_ \/ \__, |_| |_|_/_/\_\\__,_| |___/ |______|_| |_|\__|_|\__|\__, | |_____/| .__/ \__,_| \_/\_/ |_| |_|\___|_| \/ |____| __/ | __/ | | | |___/ |___/ |_| ]]--
--- ks
 
-if getgenv().RipperSpawnerBla then return getgenv().RipperSpawnerBla end
--- jxbbb
-loadstring(game:HttpGet("https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Functions.lua"))()
-local stopHitbox = false
 
--- \\ Services // --
-local CollectionService = game:GetService("CollectionService")
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local function GetGitSound(url, name)
-	if not isfile(name .. ".mp3") then
-		writefile(name .. ".mp3", game:HttpGet(url))
-	end
+local blaSound
+local hidingMode = getgenv().RipperHiding == true
 
-	local snd = Instance.new("Sound")
-	snd.SoundId = (getcustomasset or getsynasset)(name .. ".mp3")
-	return snd
+local speed
+
+if getgenv().FasterTrouble then
+speed = 225
+else
+speed = 180
 end
 
-
-
-
-
--- \\ Variables // --
-local ROOT = "https://github.com/RegularVynixu/DOORS-Entity-Spawner-V2/raw/main"
-local LocalPlayer = Players.LocalPlayer
-local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-local Humanoid = Character:WaitForChild("Humanoid")
-local RootPart = Character.PrimaryPart or Character:FindFirstChildWhichIsA("BasePart", true)
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
-local Camera = workspace.CurrentCamera
-local Remotes = ReplicatedStorage:WaitForChild("RemotesFolder") :: Folder
-local GameStats = ReplicatedStorage:WaitForChild("GameStats") :: Folder
-local CurrentRooms = workspace:WaitForChild("CurrentRooms") :: Folder
-local LatestRoom = ReplicatedStorage.GameData.LatestRoom
-local Assets = {
-	Repentance = LoadCustomInstance(ROOT.."/Assets/Repentance.rbxm"),
-	Earthquake = LoadCustomInstance(ROOT.."/Assets/Earthquake.rbxm")
-}
-
-local Modules = {
-	Module_Events = require(ReplicatedStorage.ModulesClient.Module_Events :: ModuleScript),
-	Main_Game = require(PlayerGui.MainUI.Initiator.Main_Game :: ModuleScript)
-}
-
-local Storage = {
-	Ambient = {},
-	DeathTypes = {
-		["Yellow"] = {"yellow", "curious"},
-		["Blue"] = {"blue", "guiding"}
-	}
-}
-
-local CONST = {
-	BASE_ENTITY_SPEED = 65,
-	ATTR = {
-		ENTITY = {
-			Running = false,
-			CustomEntity = true,
-			Paused = false,
-			BeingBanished = false,
-			Despawning = false,
-			Damage = true,
-			LastEnteredRoom = -1
-		},
-		PLAYER = {
-			SpawnProtection = 5
-		}
-	},
-	DEFAULT = {
-		CONFIG = {
-			Entity = {
-				Name = "Template Entity",
-				Asset = "https://github.com/RegularVynixu/Utilities/raw/refs/heads/main/Doors/Entity%20Spawner/Assets/Entities/Rush.rbxm",
-				HeightOffset = 0
-			},
-			Movement = {
-				Speed = 100,
-				Delay = 2,
-				Reversed = false
-			},
-			Damage = {
-				Enabled = true,
-				Range = 40,
-				Amount = 125,
-				IgnoreHiding = false
-			},
-			Rebounding = {
-				Enabled = true,
-				Type = "Ambush", -- "Blitz"
-				Min = 2,
-				Max = 4,
-				Delay = 2
-			},
-			Lights = {
-				Flicker = {
-					Enabled = true,
-					Duration = 1
-				},
-				Shatter = true,
-				Repair = false
-			},
-			Earthquake = {
-				Enabled = true
-			},
-			CameraShake = {
-				Enabled = true,
-				Values = {1.5, 20, 0.1, 1}, -- Magnitude, Roughness, FadeIn, FadeOut
-				Range = 100
-			},
-			Crucifixion = {
-				Type = "Curious", -- "Guiding"
-				Enabled = true,
-				Range = 40,
-				Resist = false,
-				Break = true
-			},
-			Death = {
-				Type = "Guiding", -- "Curious"
-				Hints = {"Death", "Hints", "Go", "Here"},
-				Cause = ""
-			}
-		},
-		DEBUG = {
-			OnSpawned = function() end,
-			OnStartMoving = function() end,
-			OnReachedNode = function() end,
-			OnEnterRoom = function() end,
-			OnLookAt = function() end,
-			OnRebounding = function() end,
-			OnDespawning = function() end,
-			OnDespawned = function() end,
-			OnDamagePlayer = function() end,
-			CrucifixionOverwrite = nil
-		}
-	}
-}
-
-local Module = { ActiveEntities = {} }
-
--- \\ Functions // --
-local function CloneTable(tbl: any): any
-	local new = {}
-	for key, value in next, tbl do
-		if typeof(value) == "table" then
-			new[key] = CloneTable(value)
-		else
-			new[key] = value
-		end
-	end
-	return new
-end
-
-local function ApplyConfigDefaults(tbl, defaults)
-	local new = CloneTable(tbl)
-	for key, value in next, defaults do
-		if new[key] == nil then
-			if typeof(value) == "table" then
-				new[key] = CloneTable(value)
-			else
-				new[key] = value
+local function GetGitSound(GithubSnd, SoundName)
+			local url = GithubSnd
+			if not isfile(SoundName .. ".mp3") then
+				writefile(SoundName .. ".mp3", game:HttpGet(url))
 			end
-		elseif typeof(value) == "table" then
-			if typeof(new[key]) ~= "table" then
-				new[key] = {}
-			end
-			new[key] = ApplyConfigDefaults(new[key], value)
+			local sound = Instance.new("Sound")
+			sound.SoundId = (getcustomasset or getsynasset)(SoundName .. ".mp3")
+			return sound
 		end
-	end
-	return new
-end
-
-local function OnCharacterAdded(char: Model)
-	LastRespawn = tick()
-	Character = char
-	Humanoid = char:WaitForChild("Humanoid")
-	RootPart = char.PrimaryPart or char:FindFirstChildWhichIsA("BasePart")
-	Modules.Main_Game = require(PlayerGui:WaitForChild("MainUI").Initiator.Main_Game :: ModuleScript)
-end
-
-local function GetCurrentRoom(latest: boolean): Model?
-	if latest then
-		return CurrentRooms:GetChildren()[#CurrentRooms:GetChildren()]
-	end
-	return CurrentRooms:FindFirstChild(LocalPlayer:GetAttribute("CurrentRoom"))
-end
-
-local function GetRoomAtPoint(vector3: Vector3): Model?
-	local whitelist = {}
-	for _, room in next, CurrentRooms:GetChildren() do
-		local p = room:FindFirstChild(room.Name)
-		if p then
-			whitelist[#whitelist + 1] = p
-		end
-	end
-	if #whitelist > 0 then
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Include
-		params.FilterDescendantsInstances = whitelist
-		params.CollisionGroup = "BaseCheck"
-		local result = workspace:Raycast(vector3, Vector3.new(0, -100, 0), params)
-		if result then
-			for _, room in next, CurrentRooms:GetChildren() do
-				if result.Instance.Parent == room then
-					return room
-				end
-			end
-		end
-	end
-	return nil
-end
-
-local function FixRoomLights(room: Model)
-	local roomEntrance = room:FindFirstChild("RoomEntrance")
-	if not roomEntrance then return end
-	
-	for _, c in next, Camera:GetChildren() do
-		if c.Name == "Piece" then
-			c:Destroy()
-		end
-	end
-	
-	Modules.Module_Events.toggle(room, true, Storage.Ambient[room])
-	
-	local stuff = {}
-	for _, d in next, room:GetDescendants() do
-		if d:IsA("Model") and (d.Name == "LightStand" or d.Name == "Chandelier") then
-			table.insert(stuff, d)
-		end
-	end
-	
-	local random = Random.new(tick())
-	for _, v in next, stuff do
-		if v:GetAttribute("Shattered") then
-			local r1 = random:NextInteger(-10, 10) / 50
-			local r2 = random:NextInteger(5, 20) / 100
-			
-			task.delay((roomEntrance.Position - v.PrimaryPart.Position).Magnitude / 150 + r1, function()
-				local neon = v:FindFirstChild("Neon", true)
-				for _, d in next, v:GetDescendants() do
-					if d:IsA("Light") then
-						TweenService:Create(d, TweenInfo.new(r2, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {
-							Brightness = d:GetAttribute("OGBrightness")
-						}):Play()
-					elseif d:IsA("Sound") then
-						TweenService:Create(d, TweenInfo.new(r2, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {
-							Volume = d:GetAttribute("OGVolume")
-						}):Play()
-					end
-				end
-				if neon then
-					neon.Transparency = 0.9
-					neon.Material = Enum.Material.Neon
-					TweenService:Create(neon, TweenInfo.new(r2, Enum.EasingStyle.Quart, Enum.EasingDirection.InOut), {
-						Transparency = 0.2
-					}):Play()
-					task.wait(r2)
-				end
-				v:SetAttribute("Shattered", nil)
-			end)
-		end
-	end
-end
-
-local function PlayerHasItemEquipped(name: string): (boolean, Tool?)
-	local tool = Character:FindFirstChildOfClass("Tool")
-	if tool and tool.Name == name then
-		return true, tool
-	end
-	return false, nil
-end
-
-local function CrucifixEntity(entity: any, tool: Tool)
-	local model = entity.Model
-	local config = entity.Config
-	local resist = config.Crucifixion.Resist
-	local toolPivot = tool:GetPivot()
-	local entityPivot = model:GetPivot()
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {Character, model}
-	local result = workspace:Raycast(entityPivot.Position, Vector3.new(0, -1000, 0), params)
-	if not result then return end
-	
-	model:SetAttribute("BeingBanished", true)
-	local repentance = Assets.Repentance:Clone()
-	local crucifix = repentance.Crucifix
-	local pentagram = repentance.Pentagram
-	local entityPart = repentance.Entity
-	local sound = (config.Crucifixion.Resist and crucifix.SoundFail or crucifix.Sound)
-	local shaker = Modules.Main_Game.camShaker:StartShake(5, 20, 2, Vector3.new())
-	
-	local function waitUntil(t: number)
-		repeat RunService.RenderStepped:Wait() until sound.TimePosition >= t
-	end
-	
-	local function fadeOut()
-		for _, c in next, pentagram:GetChildren() do
-			if c.Name == "BeamFlat" then
-				task.delay(c:GetAttribute("Delay"), function()
-					TweenService:Create(c, TweenInfo.new(1.5, Enum.EasingStyle.Sine, Enum.EasingDirection.In), {
-						Brightness = 0
-					}):Play()
-				end)
-			end
-		end
-	end
-	
-	repentance:PivotTo(CFrame.new(result.Position))
-	crucifix.CFrame = toolPivot
-	repentance.Entity.CFrame = entityPivot
-	crucifix.BodyPosition.Position = (RootPart.CFrame * CFrame.new(0.5, 3, -6)).Position
-	repentance.Parent = workspace
-	sound:Play()
-	
-	task.spawn(function()
-		while model.Parent and repentance.Parent do
-			model:PivotTo(entityPart.CFrame)
-			task.wait()
-		end
-		model:Destroy()
-	end)
-	
-	TweenService:Create(pentagram.Circle, TweenInfo.new(2, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), { CFrame = pentagram.Circle.CFrame - Vector3.new(0, 25, 0) }):Play()
-	TweenService:Create(crucifix.BodyAngularVelocity, TweenInfo.new(4, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { AngularVelocity = Vector3.new(0, 40, 0) }):Play()
-	task.delay(2, pentagram.Circle.Destroy, pentagram.Circle)
-	
-	task.spawn(function()
-		waitUntil(2.625)
-		TweenService:Create(pentagram.Base.LightAttach.LightBright, TweenInfo.new(1.5, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), {
-			Brightness = 5,
-			Range = 40
-		}):Play()
-		TweenService:Create(crucifix.Light, TweenInfo.new(1.5, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), {
-			Brightness = 11.25,
-			Range = 30
-		}):Play()
-		task.wait(1.5)
-		TweenService:Create(pentagram.Base.LightAttach.LightBright, TweenInfo.new(1.5, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), {
-			Brightness = 0,
-			Range = 0
-		}):Play()
-		TweenService:Create(crucifix.Light, TweenInfo.new(1.5, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), {
-			Brightness = 0,
-			Range = 0
-		}):Play()
-		if resist == false then
-			TweenService:Create(crucifix.Light, TweenInfo.new(1, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), { Brightness = 15, Range = 40 }):Play()
-			shaker:StartFadeOut(3)
-			fadeOut()
-			TweenService:Create(crucifix.BodyAngularVelocity, TweenInfo.new(3, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { AngularVelocity = Vector3.new() }):Play()
-		end
-	end)
-	
-	if resist == false then
-		waitUntil(2)
-		TweenService:Create(entityPart, TweenInfo.new(3, Enum.EasingStyle.Back, Enum.EasingDirection.In), { CFrame = repentance.Entity.CFrame - Vector3.new(0, 25, 0) }):Play()
-		for _, v in next, model:GetDescendants() do
-			if v:IsA("Sound") and not v:GetAttribute("VolumeIgnore") then
-				TweenService:Create(v, TweenInfo.new(3, Enum.EasingStyle.Back, Enum.EasingDirection.In), { Volume = 0 }):Play()
-			end
-		end
-		waitUntil(6.75)
-	else
-		waitUntil(4)
-		TweenService:Create(crucifix.BodyAngularVelocity, TweenInfo.new(3, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { AngularVelocity = Vector3.new() }):Play()
-		TweenService:Create(pentagram.Base.LightAttach.LightBright, TweenInfo.new(1.5, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), { Brightness = 0, Range = 0, Color = Color3.fromRGB(255, 116, 130) }):Play()
-		TweenService:Create(crucifix.Light, TweenInfo.new(1.5, Enum.EasingStyle.Circular, Enum.EasingDirection.InOut), { Brightness = 0, Range = 0, Color = Color3.fromRGB(255, 116, 130) }):Play()
-		shaker:StartFadeOut(3)
 		
-		task.spawn(function()
-			local color = Instance.new("Color3Value")
-			color.Value = Color3.fromRGB(137, 207, 255)
-			local tween = TweenService:Create(color, TweenInfo.new(0.5, Enum.EasingStyle.Sine), { Value = Color3.fromRGB(255, 116, 130) })
-			tween:Play()
-			while tween.PlaybackState == Enum.PlaybackState.Playing do
-				for _, d in next, repentance:GetDescendants() do
-					if d.ClassName == "Beam" then
-						d.Color = ColorSequence.new{ColorSequenceKeypoint.new(0, color.Value), ColorSequenceKeypoint.new(1, color.Value)}
-					elseif d.Name == "Crucifix" then
-						d.Color = color.Value
+		local gitSoundTemp2 = GetGitSound("https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/XRecorder_Edited_20260810_01.mp3?raw=true", "jjcjfjjc")
+
+blaSound = Instance.new("Sound") 
+		blaSound.SoundId = gitSoundTemp2.SoundId
+		blaSound.PlaybackSpeed = 1
+		blaSound.Looped = false
+		blaSound.TimePosition = 0
+		blaSound.Volume = 3.5
+		blaSound.RollOffMaxDistance = 150
+		
+		blaSound.Ended:Connect(function()
+		blaSound:Destroy() 
+		end) 
+
+function light(tim,color0,color1)
+	local tweenservice = game:GetService("TweenService")
+	local info = TweenInfo.new(tim,Enum.EasingStyle.Linear)
+	for _ , light in pairs(game.Workspace.CurrentRooms:GetDescendants()) do
+		if light:IsA("Light") or light:IsA("SurfaceLight") or light:IsA("SpotLight") then
+			local target = {Color = color1}
+			local anim = tweenservice:Create(light,info,target)
+			anim:Play()
+		end
+		if light:IsA("MeshPart") and light.Material == Enum.Material.Neon  and light.Name ~= "Skybox" then
+			local target1 = {Color = color0}
+			local anim2 = tweenservice:Create(light,info,target1)
+			anim2:Play()
+		end
+	end
+end
+
+local function GetGitSound(GithubSnd, SoundName)
+					local url = GithubSnd
+					if not isfile(SoundName .. ".mp3") then
+						writefile(SoundName .. ".mp3", game:HttpGet(url))
 					end
+					local sound = Instance.new("Sound")
+					sound.SoundId = (getcustomasset or getsynasset)(SoundName .. ".mp3")
+					return sound
 				end
-				task.wait()
-			end
-		end)
-		waitUntil(9.625)
-	end
-	
-	TweenService:Create(repentance.Crucifix, TweenInfo.new(1), { Size = repentance.Crucifix.Size * 3, Transparency = 1 }):Play()
-	TweenService:Create(repentance.Pentagram.Base.LightAttach.LightBright, TweenInfo.new(1), { Brightness = 0, Range = 0 }):Play()
-	TweenService:Create(repentance.Crucifix.Light, TweenInfo.new(1), { Brightness = 0, Range = 0 }):Play()
-	
-	if not resist then
-		repentance.Crucifix.ExplodeParticle:Emit(math.random(20, 30))
-		Modules.Main_Game.camShaker:ShakeOnce(7.5, 7.5, 0.25, 1.5)
-	else
-		model:SetAttribute("BeingBanished", false)
-		model:SetAttribute("Paused", false)
-		fadeOut()
-	end
-	task.delay(5, repentance.Destroy, repentance)
-end
+				
+				local Players = game:GetService("Players")
 
-local function IsPlayerProtected(): boolean
-	return (tick() - LastRespawn) <= LocalPlayer:GetAttribute("SpawnProtection")
-end
+local Player = Players.LocalPlayer
+local Character = Player.Character or Player.CharacterAdded:Wait()
 
-local function DamagePlayer(entity: any)
-	if Humanoid.Health <= 0 or IsPlayerProtected() then return end
-	
-	local config = entity.Config
-	local newHealth = math.clamp(Humanoid.Health - config.Damage.Amount, 0, Humanoid.MaxHealth)
-	Humanoid.Health = newHealth
-	task.spawn(entity.RunCallback, entity, "OnDamagePlayer", newHealth)
-	
-	if newHealth == 0 then
-		if #config.Death.Hints > 0 then
-			PlayerGui.MainUI.Death:GetPropertyChangedSignal("Visible"):Wait()
-			local colour
-			for name, values in next, Storage.DeathTypes do
-				if table.find(values, config.Death.Type:lower()) then
-					colour = name
-				end
-			end
-			if not colour then
-				for _, c in next, PlayerGui.MainUI.Initiator.Main_Game.Health.Music:GetChildren() do
-					if c.Name:lower() == config.Death.Type:lower() then
-						colour = c.Name
-					end
-				end
-			end
-			if not colour then colour = "Blue" end
-			if firesignal then
-				firesignal(Remotes.DeathHint.OnClientEvent, config.Death.Hints, colour)
-			end
-		end
-		local cause = config.Death.Cause
-		if typeof(cause) == "string" and cause ~= "" then
-			GameStats["Player_".. LocalPlayer.Name].Total.DeathCause.Value = cause
-		end
-	end
-end
+local HidingFound = false
+local CheckingHiding = false
 
-local function GetNodesFromRoom(room: Model, reversed: boolean): { BasePart }
-	local nodes = {}
-	local roomEntrance = room:FindFirstChild("RoomEntrance")
-	if roomEntrance then
-		local n = roomEntrance:Clone()
-		n.Name = "0"
-		n.CFrame -= Vector3.new(0, 3, 0)
-		nodes[1] = n
-	end
-	local nodesFolder = room:FindFirstChild("PathfindNodes")
-	if nodesFolder then
-		for _, n in next, nodesFolder:GetChildren() do
-			nodes[#nodes + 1] = n
-		end
-	end
-	local roomExit = room:FindFirstChild("RoomExit")
-	if roomExit then
-		local index = #nodes + 1
-		local n = roomExit:Clone()
-		n.Name = index
-		n.CFrame -= Vector3.new(0, 3, 0)
-		nodes[index] = n
-	end
-	table.sort(nodes, function(a: BasePart, b: BasePart)
-		if reversed then
-			return tonumber(a.Name) > tonumber(b.Name)
-		else
-			return tonumber(a.Name) < tonumber(b.Name)
-		end
-	end)
-	return nodes
-end
-
-local function GetPathfindNodesAmbush(config: any): { BasePart }
-	local pathfindNodes = {}
-	local rooms = CurrentRooms:GetChildren()
-	
-	table.sort(rooms, function(a, b)
-    return (tonumber(a.Name) or 0) < (tonumber(b.Name) or 0)
-end)
-
-	if config.Movement.Reversed == false then
-		for i = 1, #rooms, 1 do
-			local room = rooms[i]
-			local roomNodes = GetNodesFromRoom(room, false)
-			for _, node in next, roomNodes do
-				pathfindNodes[#pathfindNodes + 1] = node
-			end
-		end
-	else
-		for i = #rooms, 1, -1 do
-			local room = rooms[i]
-			local roomNodes = GetNodesFromRoom(room, true)
-			for _, node in next, roomNodes do
-				pathfindNodes[#pathfindNodes + 1] = node
-			end
-		end
-	end
-	return pathfindNodes
-end
-
-local function GetPathfindNodesBlitz(config: any): ({BasePart}, {BasePart})
-	local nodesToCurrent, nodesToEnd = {}, {}
-	local currentRoomIndex = LocalPlayer:GetAttribute("CurrentRoom")
-	local rooms = CurrentRooms:GetChildren()
-	if config.Movement.Reversed == false then
-		for _, room in next, rooms do
-			local roomNodes = GetNodesFromRoom(room, false)
-			local roomIndex = tonumber(room.Name)
-			for _, node in next, roomNodes do
-				if roomIndex <= currentRoomIndex then
-					nodesToCurrent[#nodesToCurrent + 1] = node
-				else
-					nodesToEnd[#nodesToEnd + 1] = node
-				end
-			end
-		end
-	else
-		for i = #rooms, 1, -1 do
-			local room = rooms[i]
-			local roomNodes = GetNodesFromRoom(room, true)
-			local roomIndex = tonumber(room.Name)
-			for _, node in next, roomNodes do
-				if roomIndex >= currentRoomIndex then
-					nodesToCurrent[#nodesToCurrent + 1] = node
-				else
-					nodesToEnd[#nodesToEnd + 1] = node
-				end
-			end
-		end
-	end
-	return nodesToCurrent, nodesToEnd
-end
-
-
-
-local function CeaseCheck(entity)
-	local model = entity.Model
-	local active = true
+local function CheckHiding()
+	CheckingHiding = true
+	HidingFound = false
 
 	task.spawn(function()
-		while active and entity:IsAlive() do
-			if getgenv().CeaseStop == true then
-				entity:Pause()
-				model:SetAttribute("CeasePaused", true)
-
-				local sounds = {}
-				local particles = {}
-
-				for _, v in next, model:GetDescendants() do
-					if v:IsA("Sound") then
-						sounds[v] = v.PlaybackSpeed
-						TweenService:Create(v, TweenInfo.new(2), {
-							PlaybackSpeed = 0
-						}):Play()
-					elseif v:IsA("ParticleEmitter") then
-						particles[v] = v.Speed
-
-						local val = Instance.new("NumberValue")
-						local val2 = Instance.new("NumberValue")
-						val.Value = v.Speed.Min
-						val2.Value = v.Speed.Max
-
-						local function update()
-							if v.Parent then
-								v.Speed = NumberRange.new(val.Value, val2.Value)
-							end
-						end
-
-						local c1 = val.Changed:Connect(update)
-						local c2 = val2.Changed:Connect(update)
-
-						local tw1 = TweenService:Create(val, TweenInfo.new(2), {Value = 0})
-						local tw2 = TweenService:Create(val2, TweenInfo.new(2), {Value = 0})
-
-						tw1:Play()
-						tw2:Play()
-
-						task.delay(2, function()
-							c1:Disconnect()
-							c2:Disconnect()
-							val:Destroy()
-							val2:Destroy()
-						end)
-					end
-				end
-
-				while active and entity:IsAlive() and getgenv().CeaseStop == true do
-					task.wait(0.1)
-				end
-
-				if not active or not entity:IsAlive() then break end
-
-				local tweens = {}
-
-				for v, speed in next, sounds do
-					if v.Parent then
-						local tw = TweenService:Create(v, TweenInfo.new(2), {
-							PlaybackSpeed = speed
-						})
-						table.insert(tweens, tw)
-						tw:Play()
-					end
-				end
-
-				for v, speed in next, particles do
-					if v.Parent then
-						local val = Instance.new("NumberValue")
-						local val2 = Instance.new("NumberValue")
-						val.Value = v.Speed.Min
-						val2.Value = v.Speed.Max
-
-						local function update()
-							if v.Parent then
-								v.Speed = NumberRange.new(val.Value, val2.Value)
-							end
-						end
-
-						local c1 = val.Changed:Connect(update)
-						local c2 = val2.Changed:Connect(update)
-
-						local tw1 = TweenService:Create(val, TweenInfo.new(2), {
-							Value = speed.Min
-						})
-						local tw2 = TweenService:Create(val2, TweenInfo.new(2), {
-							Value = speed.Max
-						})
-
-						tw1:Play()
-						tw2:Play()
-
-						table.insert(tweens, tw1)
-						table.insert(tweens, tw2)
-
-						task.spawn(function()
-							tw2.Completed:Wait()
-							c1:Disconnect()
-							c2:Disconnect()
-							val:Destroy()
-							val2:Destroy()
-						end)
-					end
-				end
-
-				local remaining = #tweens
-				if remaining > 0 then
-					local done = Instance.new("BindableEvent")
-
-					for _, tw in next, tweens do
-						tw.Completed:Connect(function()
-							remaining -= 1
-							if remaining <= 0 then
-								done:Fire()
-							end
-						end)
-					end
-
-					done.Event:Wait()
-					done:Destroy()
-				end
-
-				if active and entity:IsAlive() and getgenv().CeaseStop ~= true then
-					model:SetAttribute("CeasePaused", false)
-					entity:Resume()
-				end
+		while CheckingHiding do
+			if Character:GetAttribute("Hiding") == true then
+				HidingFound = true
+				break
 			end
 
 			task.wait(0.1)
 		end
 	end)
+end
 
-	return function()
-		active = false
-		if entity:IsAlive() then
-			model:SetAttribute("CeasePaused", false)
+
+local function CheckNoHidingCount()
+CheckingHiding = false
+
+if not HidingFound then
+		getgenv().NoHidingCount += 1
+	end
+
+	if getgenv().NoHidingCount >= 10 then
+		if not isfile("AdrenalineGot") then
+			writefile("AdrenalineGot", "-- Adrenaline unlocked")
+
+			local CharmsNotify =
+	loadstring(game:HttpGet("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/CharmUnlock"))()
+
+CharmsNotify({
+	Style = "UNLOCKED ACHIEVEMENT",
+	Title = "White Knuckles",
+	Description = "Just a hallway, the thing in it, and a heart that refuses to quit.",
+	Reason = "Survive 10 entity attacks without hiding.",
+	Image = "rbxassetid://99618297248695",
+	Time = 5
+})
+			
 		end
 	end
 end
 
-
-
-local function EntityMoveTo(model: Model, cframe: CFrame, speed: number)
-print("MOVETO:", model:GetAttribute("RoomExitReached"), model:GetAttribute("RipperSideroomFound"), model:GetAttribute("HitboxTriggered"))
-	local reached = false
-	local connection
-	connection = RunService.Stepped:Connect(function(_, step)
-		-- Kiểm tra nếu entity bị pause hoặc đã chạm player (bắt bằng hitbox) thì dừng di chuyển
-		if model:GetAttribute("HitboxTriggered")
-	or model:GetAttribute("RipperSideroomFound")
-	or model:GetAttribute("RoomExitReached") then
-	connection:Disconnect()
-	reached = true
-	return
-end
-		
-		if not model:GetAttribute("Paused") then
-			local pivot = model:GetPivot()
-			local difference = (cframe.Position - pivot.Position)
-			local unit = difference.Unit
-			local magnitude = difference.Magnitude
-			if magnitude > 0.1 then
-				model:PivotTo(pivot + unit * math.min(step * speed, magnitude))
-			else
-				connection:Disconnect()
-				reached = true
-			end
-		end
-	end)
-	repeat RunService.Stepped:Wait() until reached
-end
-
-local function Earthquake()
-	Modules.Main_Game.camShaker:ShakeOnce(4, 12, 1, 5)
-	Modules.Main_Game.camShaker:ShakeOnce(10, 2, 3, 3)
-	Assets.Earthquake.SoundEarthquake:Play()
-	local v5 = CollectionService:GetTagged("PartCeiling")
-	local v6 = {}
-	for _, v7 in v5 do
-		local v8 = v7.Size.Magnitude * 0.7
-		local v9 = math.clamp(v8, 0, 150)
-		for _, v10 in Assets.Earthquake.Particles:GetChildren() do
-			local v11 = v10:Clone()
-			v11.Parent = v7
-			v11:Emit(v9 / 10)
-			v11.Enabled = true
-			table.insert(v6, v11)
-		end
-	end
-	task.wait(4)
-	for _, v12 in v6 do
-		v12.Enabled = false
-	end
-end
-
--- \\ Setup // --
-for name, value in next, CONST.ATTR.PLAYER do
-	LocalPlayer:SetAttribute(name, value)
-end
-LastRespawn = tick() - LocalPlayer:GetAttribute("SpawnProtection")
-LocalPlayer.CharacterAdded:Connect(OnCharacterAdded)
-
--- \\ Main // --
-Module.Create = function(self, config: any): any?
-    local newConfig = ApplyConfigDefaults(config, CONST.DEFAULT.CONFIG)
-    newConfig.Movement.Speed = CONST.BASE_ENTITY_SPEED / 100 * config.Movement.Speed
-
-    -- Fetch entity model
-    local asset = newConfig.Entity.Asset
-    local success, entityModel = false, nil
-
-    if typeof(asset) == "Instance" then
-        success, entityModel = true, asset
-    elseif typeof(asset) == "string" then
-        success, entityModel = pcall(function()
-            if asset:match("%.txt$") then
-                local temp = "temp_entity.rbxmx"
-                writefile(temp, game:HttpGet(asset))
-                asset = temp
-            end
-
-            local instance: Instance? = LoadCustomInstance(asset)
-            if typeof(instance) == "Instance" then
-                if instance.ClassName ~= "Model" then
-                    error(string.format(
-                        debug.traceback("Entity model Instance invalid, expected Model but got '%s'"),
-                        instance.ClassName
-                    ))
-                    return
-                end
-			else
-				error(debug.traceback("Failed to fetch entity model."))
-				return
-			end
-			return instance
-		end)
-    end
-    if not (success and entityModel) then return end
-
-    -- Entity model preparations
-    local rootPart = entityModel.PrimaryPart or entityModel:FindFirstChildWhichIsA("BasePart", true)
-    if not rootPart then return end
-
-    rootPart.Anchored = true
-    entityModel.PrimaryPart = rootPart
-
-    local name = config.Entity.Name
-    if typeof(name) == "string" and name ~= "" then
-        entityModel.Name = name
-    end
-
-    for attr, val in next, CONST.ATTR.ENTITY do
-        entityModel:SetAttribute(attr, val)
-    end
-
-    local c = Instance.new("Configuration")
-    c.Name = "RoomsEntered"
-    c.Parent = entityModel
-
-    return {
-        Model = entityModel,
-        Config = newConfig,
-        Debug = CloneTable(CONST.DEFAULT.DEBUG),
-        SetCallback = function(self, key: string, callback: any)
-            assert(typeof(key) == "string" and self.Debug[key], debug.traceback("Callback key is invalid."))
-            assert(typeof(callback) == "function", debug.traceback("Callback must be a function."))
-            if self.Debug[key] then
-                self.Debug[key] = callback
-            end
-        end,
-        RunCallback = function(self, key: string, ...: any?)
-            local callback = self.Debug[key]
-            if typeof(callback) == "function" then
-                local success, result = pcall(callback, ...)
-                if not success then
-                    error(debug.traceback(
-                        string.format(
-                            "Error in callback: '%s' for entity: '%s':\n%s",
-                            key,
-                            self.Config.Entity.Name,
-                            result
-                        )
-                    ))
-                end
-            end
-        end,
-        IsAlive = function(self): boolean
-            return self.Model and self.Model.Parent
-        end,
-        Pause = function(self)
-            if self:IsAlive() then
-                self.Model:SetAttribute("Paused", true)
-            end
-        end,
-        Resume = function(self)
-            if self:IsAlive() then
-                self.ResumeFromRoomStart = true
-                self.Model:SetAttribute("Paused", false)
-            end
-        end,
-        Run = function(self, copyEntity: boolean)
-            Module:Run(self, copyEntity)
-        end,
-        Despawn = function(self)
-            if self:IsAlive() then
-                self.Model:Destroy()
-                local i = table.find(Module.ActiveEntities, self)
-                if i then
-                    table.remove(Module.ActiveEntities, i)
-                end
-                task.spawn(self.RunCallback, self, "OnDespawned")
-            end
-        end
-    }
-end
-
+local TweenService = game:GetService("TweenService")
 
 local function FadeDestroy(model)
-	if not model or not model.Parent then return end
+	if not model or not model.Parent then
+		return
+	end
 
 	local info = TweenInfo.new(3, Enum.EasingStyle.Linear)
 
 	for _, v in ipairs(model:GetDescendants()) do
 		if v:IsA("Sound") then
 			pcall(function()
-				TweenService:Create(v, info, {PlaybackSpeed = 0}):Play()
+				TweenService:Create(v, info, {
+					PlaybackSpeed = 0
+				}):Play()
 			end)
+
 		elseif v:IsA("ParticleEmitter") then
 			v.Enabled = false
 			pcall(function()
-				TweenService:Create(v, info, {Rate = 0}):Play()
+				TweenService:Create(v, info, {
+					Rate = 0
+				}):Play()
 			end)
+
 		elseif v:IsA("Beam") then
 			pcall(function()
 				TweenService:Create(v, info, {
@@ -885,15 +147,22 @@ local function FadeDestroy(model)
 					Transparency = NumberSequence.new(1)
 				}):Play()
 			end)
+
 		elseif v:IsA("Trail") then
 			pcall(function()
 				TweenService:Create(v, info, {
 					Transparency = NumberSequence.new(1)
 				}):Play()
 			end)
-		elseif v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then
+
+		elseif v:IsA("PointLight")
+			or v:IsA("SpotLight")
+			or v:IsA("SurfaceLight") then
+
 			pcall(function()
-				TweenService:Create(v, info, {Brightness = 0}):Play()
+				TweenService:Create(v, info, {
+					Brightness = 0
+				}):Play()
 			end)
 		end
 	end
@@ -905,1212 +174,453 @@ local function FadeDestroy(model)
 	end)
 end
 
-local function FadeSub(model)
-	if not model or not model.Parent then return end
+---====== Load spawner ======---
 
-	local info = TweenInfo.new(1, Enum.EasingStyle.Linear)
+local Spawner = loadstring(game:HttpGet("https://raw.githubusercontent.com/cjkdkejjfjfjcjjjcjvjtkrkko92888777/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/NewRipperspawner.lua"))()
 
-	for _, v in ipairs(model:GetDescendants()) do
-		if v:IsA("Sound") then
-			pcall(function()
-				TweenService:Create(v, info, {PlaybackSpeed = 0}):Play()
-			end)
-		elseif v:IsA("ParticleEmitter") then
-			v.Enabled = false
-			pcall(function()
-				TweenService:Create(v, info, {Rate = 0}):Play()
-			end)
-		elseif v:IsA("Beam") then
-			pcall(function()
-				TweenService:Create(v, info, {
-					Brightness = 0,
-					Transparency = NumberSequence.new(1)
-				}):Play()
-			end)
-		elseif v:IsA("Trail") then
-			pcall(function()
-				TweenService:Create(v, info, {
-					Transparency = NumberSequence.new(1)
-				}):Play()
-			end)
-		elseif v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then
-			pcall(function()
-				TweenService:Create(v, info, {Brightness = 0}):Play()
-			end)
-		end
+---====== Create entity ======---
+
+local entity = Spawner:Create({
+	Entity = {
+		Name = "RipperBla",
+		Asset = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/Place_131351567799504_Model_RipperMovingkkd_1791822177.txt",
+		HeightOffset = 4
+	},
+	Lights = {
+		Flicker = {
+			Enabled = false,
+			Duration = 1
+		},
+		Shatter = false,
+		Repair = false
+	},
+	Earthquake = {
+		Enabled = false
+	},
+	CameraShake = {
+		Enabled = true,
+		Range = 100,
+		Values = {10, 27, 0.1, 0.4} -- Magnitude, Roughness, FadeIn, FadeOut
+	},
+	Movement = {
+		Speed = speed,
+		Delay = 4,
+		Reversed = false
+	},
+	Rebounding = {
+		Enabled = false,
+		Type = "Ambush", -- "Blitz"
+		Min = 1,
+		Max = 1,
+		Delay = 2
+	},
+	Damage = {
+		Enabled = true,
+		Range = 50,
+		Amount = 0.001
+	},
+	Crucifixion = {
+		Enabled = false,
+		Range = 40,
+		Resist = false,
+		Break = true
+	},
+	Death = {
+		Type = "Guiding", -- "Curious"
+		Hints = {"Death", "Hints", "Go", "Here"},
+		Cause = "Ripper"
+	}
+})
+
+---====== Debug entity ======---
+
+entity:SetCallback("OnSpawned", function()
+	print("Entity has spawned")
+	
+	
+	task.spawn(function() 
+	CheckHiding()
+	end) 
+	
+	if hidingMode then
+light(4, Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 0, 0))
+else
+	light(2, Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 0, 0))
 	end
+	
+	local entityModel = entity.Model
+		local ripe = entityModel and entityModel:FindFirstChild("Ripe")
+	
+	
+task.spawn(function()
+if not hidingMode then
+		local sound5 = Instance.new("Sound")
+		sound5.PlaybackSpeed = 1
+		sound5.Volume = 1.8
+		sound5.SoundId = "rbxassetid://101665501585468"
+		sound5.Parent = workspace
+		sound5:Play()
 
-	task.delay(3, function()
-		if model.Parent then
-			model:Destroy()
+		wait(7)
+		sound5:Destroy()
 		end
 	end)
-end
+end)
 
+entity:SetCallback("OnStartMoving", function()
+	print("Entity has started moving")
 
+end)
 
-local function TweenPivot(model, target, info)
-	if not model or not model.Parent then return end
+local hasTriggered = false
 
-	local val = Instance.new("CFrameValue")
-	val.Value = model:GetPivot()
+entity:SetCallback("OnEnterRoom", function(room: Model, firstTime: boolean)
+	-- 1. Xử lý hiệu ứng nổ tung các mảnh nội thất trong phòng (Giữ nguyên của bạn)
+end)
 
-	local conn = val:GetPropertyChangedSignal("Value"):Connect(function()
-		if model.Parent then
-			model:PivotTo(val.Value)
-		end
-	end)
-
-	local tw = TweenService:Create(val, info, {Value = target})
-	tw:Play()
-	tw.Completed:Wait()
-
-	conn:Disconnect()
-	val:Destroy()
-end
-
-local function RunBla(entity)
-print("Start breaking") 
-	local model = entity.Model
-
-local room = CurrentRooms:FindFirstChild(tostring(LatestRoom.Value))
-
-	local root = model:FindFirstChild("HumanoidRootPart")
-		or model.PrimaryPart
-		or model:FindFirstChildWhichIsA("BasePart", true)
-
-	local doorModel = room:FindFirstChild("Door")
-	if not root or not doorModel then return end
-
-	local chance = 2
-	for _, v in ipairs(room:GetDescendants()) do
-		if v:IsA("BasePart") and v.Name == "KeyHitbox" then
-			chance = 1
-			break
-		end
+entity:SetCallback("OnLookAt", function(lineOfSight: boolean)
+	if lineOfSight == true then
+	
+	else
+		
 	end
+end)
 
-	if chance == 1 then
-	local snd = GetGitSound(
-		"https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/XRecorder_Edited_20261012_01.mp3?raw=true",
-		"hvjdjjjc"
-	)
-
-	snd.Name = "Slam"
-	snd.Volume = 6
-	snd.PlaybackSpeed = 1
-	snd.Looped = false
-	snd.RollOffMaxDistance = 200
-	snd.Parent = root
-	snd:Play()
-	
-	local CameraShaker = require(ReplicatedStorage.CameraShaker)
-		local camera = workspace.CurrentCamera
-		local s = CameraShaker.new(Enum.RenderPriority.Camera.Value, function(cf)
-			camera.CFrame = camera.CFrame * cf
-		end)
-		s:Start()
-		s:ShakeOnce(15, 11.5, 0.1, 2, 15, 0.5)
-		
-		snd.Ended:Wait()
-		
-		if entity:IsAlive() then
-		entity:Pause()
+entity:SetCallback("OnRebounding", function(startOfRebound: boolean)
+	if startOfRebound == true then
+		print("Entity has started rebounding")
+	else
+		print("Entity has finished rebounding")
 	end
+end)
+
+entity:SetCallback("OnDespawning", function()
+	print("Entity is despawning")
 	
-	
-	
-		
-		FadeDestroy(model)
+	task.spawn(function() 
+	CheckNoHidingCount()
+	end) 
+end)
+
+entity:SetCallback("OnDespawned", function()
+	print("Entity has despawned")
+end)
+
+local TweenService = game:GetService("TweenService")
+local Players = game:GetService("Players")
+local workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+entity:SetCallback("OnDamagePlayer", function(newHealth)
+	if newHealth == 0 then
+		print("Entity has killed the player")
+	else
+		print("Entity has damaged the player")
+
+		local TweenService = game:GetService("TweenService")
+
+		local model = workspace:WaitForChild("RipperBla")
+		local part = model.Ripe
+		assert(part, "Model chưa có PrimaryPart!")
+
+		local player = game.Players.LocalPlayer
+		local hrp = (player.Character or player.CharacterAdded:Wait()):WaitForChild("HumanoidRootPart")
+
+		part.Anchored = true
+
+		task.wait(0.7)
+
+		if not game.Players.LocalPlayer.Character:GetAttribute("Hiding") then
+			task.spawn(function()
+				local player = Players.LocalPlayer
+				local character = player.Character or player.CharacterAdded:Wait()
+				local humanoid = character:WaitForChild("Humanoid", 5)
+				local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+				local camera = workspace.CurrentCamera
+
+				local entityModel = workspace:WaitForChild("RipperBla")
+				local primaryPart = entityModel:FindFirstChild("Ripe")
+
+				if not (entityModel and humanoid and humanoidRootPart and primaryPart and camera) then return end
+
+				-- ?? Khóa di chuy?n
+				local originalWalkSpeed = humanoid.WalkSpeed
+				local originalJumpPower = humanoid.JumpPower
+				humanoid.WalkSpeed = 0
+				humanoid.JumpPower = 0
+
+				-- ?? Khóa di?u khi?n chu?t (camera)
+				local controlsModule = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls()
+				controlsModule:Disable()
+
+				local function SetAllParticlesTimeScale(model, timescale)
+					for _, descendant in ipairs(model:GetDescendants()) do
+						if descendant:IsA("ParticleEmitter") then
+							descendant.TimeScale = timescale
+							print("Set TimeScale = "..timescale.." cho ParticleEmitter:", descendant.Name)
+						end
+					end
+				end
+
+				-- Tắt tất cả particle trên entity lúc jumpscare bắt đầu
+				SetAllParticlesTimeScale(entityModel, 1)
+
+				local ripeAttachment = primaryPart:FindFirstChild("Attachment", true)
+				if ripeAttachment then
+					local emitter = ripeAttachment:FindFirstChild("Face1")
+					if emitter then
+						emitter.Texture = "rbxassetid://12737595583"
+						emitter.Size = NumberSequence.new(10)
+						emitter.Squash = NumberSequence.new(0)
+						emitter.Enabled = true
+						emitter:Emit(20)
+						task.wait(0.1)
+						emitter.TimeScale = 0
+					end
+				end
+
+
+camera.CameraType = Enum.CameraType.Scriptable
+
+local startCFrame = camera.CFrame
+local lerpAlpha = 0
+local lerpSpeed = 4
+
+local lockConnection
+lockConnection = RunService.RenderStepped:Connect(function(dt)
+	if not primaryPart or not primaryPart.Parent then
+		if lockConnection then
+			lockConnection:Disconnect()
+		end
 		return
 	end
 
-	local snd = GetGitSound(
-		"https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/XRecorder_Edited_20260810_01.mp3?raw=true",
-		"jjcjfjjc"
+	local targetCFrame = CFrame.lookAt(
+		startCFrame.Position,
+		primaryPart.Position
 	)
 
-	snd.Name = "BlaSound"
-	snd.Volume = 3.5
-	snd.PlaybackSpeed = 1
-	snd.Looped = false
-	snd.RollOffMaxDistance = 200
-	snd.Parent = root
-	snd:Play()
+	lerpAlpha = math.clamp(lerpAlpha + dt * lerpSpeed, 0, 1)
 
-	local original = model:GetPivot()
-local door
-
-for _, v in ipairs(doorModel:GetDescendants()) do
-	if v:IsA("MeshPart") and v.Name == "Door" then
-		door = v
-		break
-	end
-end
-
-if not door then return end
-
-local target = original + door.CFrame.LookVector * -20
-
-TweenPivot(
-	model,
-	target,
-	TweenInfo.new(1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-)
-
-task.wait(1.5)
-
-local target2 = original + door.CFrame.LookVector * -25
-
-TweenPivot(
-	model,
-	target2,
-	TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-)
-
-task.spawn(function()
-	if model.Parent then
-		TweenPivot(
-			model,
-			original,
-			TweenInfo.new(0.65, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+	if lerpAlpha < 1 then
+		camera.CFrame = startCFrame:Lerp(targetCFrame, lerpAlpha)
+	else
+		camera.CFrame = CFrame.lookAt(
+			camera.CFrame.Position,
+			primaryPart.Position
 		)
 	end
 end)
 
-	task.wait(0.6)
-
-	if not model.Parent then return end
-
-	local ok, shaker = pcall(function()
-		local CameraShaker = require(ReplicatedStorage.CameraShaker)
-		local camera = workspace.CurrentCamera
-		local s = CameraShaker.new(Enum.RenderPriority.Camera.Value, function(cf)
-			camera.CFrame = camera.CFrame * cf
-		end)
-		s:Start()
-		s:ShakeOnce(15, 11.5, 0.1, 2, 15, 0.5)
-		return s
-	end)
-
-	local doorSound = root:FindFirstChild("DoorOpen1")
-	if doorSound and doorSound:IsA("Sound") then
-		doorSound.Volume = 5
-		doorSound:Play()
-	end
-
-	local function HideHidden(obj)
-		for _, v in ipairs(obj:GetDescendants()) do
-			if v:IsA("BasePart") and v.Name == "Hidden" then
-				v.Transparency = 1
-			end
-		end
-
-		obj.DescendantAdded:Connect(function(v)
-			if v:IsA("BasePart") and v.Name == "Hidden" then
-				v.Transparency = 1
-			end
-		end)
-	end
-
-	HideHidden(doorModel)
-
-	local clone = doorModel:Clone()
-	clone.Name = "DoorClone"
-	clone.Parent = doorModel.Parent
-
-	local cloneDoor
-	for _, v in ipairs(clone:GetDescendants()) do
-		if v:IsA("MeshPart") and v.Name == "Door" then
-			cloneDoor = v
-			break
-		end
-	end
-
-	if cloneDoor then
-		cloneDoor.CFrame = cloneDoor.CFrame
-			* CFrame.Angles(math.rad(-90), 0, 0)
-			* CFrame.new(0, 7, -3.7)
-	else
-		clone:Destroy()
-	end
-
-	for _, v in ipairs(doorModel:GetDescendants()) do
-		if v:IsA("BasePart") then
-			v.Transparency = 1
-		elseif v:IsA("SurfaceGui") and v.Name == "Sign" then
-			v:Destroy()
-		elseif v:IsA("Sound") then
-			v.Volume = 0
-		end
-	end
-
-	if clone.Parent then
-		HideHidden(clone)
-	end
-
-	snd.Ended:Wait()
-
-	if entity:IsAlive() then
-		entity:Pause()
-	end
-
-
-
-	FadeDestroy(model)
-end
-
-
-local function FindRipperDoor(room)
-	if not room then return nil end
-
-	local list = {}
-
-	for _, v in ipairs(room:GetChildren()) do
-	if v:IsA("Model")
-		and v.Name == "BlockedDoorModel"
-		and v:GetAttribute("AlreadyPicked") ~= true
-		and v:GetAttribute("ForRipper") == true then
-
-		table.insert(list, v)
-		v:SetAttribute("AlreadyPicked", true)
-	end
-end
-
-	if #list == 0 then return nil end
-	return list[math.random(1, #list)]
-end
-
-local function RipperHide(entity, door)
-	local model = entity.Model
-	if model:GetAttribute("SpecialEntity") then return end
-
-	-- phần code gốc bên dưới
-	if not model or not model.Parent or not door or not door.Parent then return end
-
-	local col = door:FindFirstChild("Collision", true)
-	if not col or not col:IsA("BasePart") then return end
-
-	local reached = false
-	local conn
-
-	conn = RunService.Stepped:Connect(function(_, dt)
-		if not model.Parent or model:GetAttribute("HitboxTriggered") then
-			conn:Disconnect()
-			reached = true
-			return
-		end
-
-		local pivot = model:GetPivot()
-		local dif = col.Position - pivot.Position
-		local dist = dif.Magnitude
-
-		if dist <= 0.1 then
-			model:PivotTo(CFrame.new(col.Position) * pivot.Rotation)
-			conn:Disconnect()
-			reached = true
-			return
-		end
-
-		model:PivotTo(pivot + dif.Unit * math.min(entity.Config.Movement.Speed * dt, dist))
-	end)
-
-	repeat RunService.Stepped:Wait() until reached
-
-	if conn.Connected then conn:Disconnect() end
-	if not model.Parent or model:GetAttribute("HitboxTriggered") then return end
-
-	for _, v in ipairs(door:GetDescendants()) do
-		if v:IsA("BasePart") then
-			v.Transparency = 1
-		end
-	end
-	
-	if not model:GetAttribute("SpecialEntity") then
-	getgenv().RipperHiding = true
-end
-	
-	local snd = GetGitSound(
-		"https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/portaling.mp3?raw=true",
-		"lcllslkckcjjx"
-	)
-
-	snd.Name = "Portal"
-	snd.Volume = 5
-	snd.PlaybackSpeed = 1
-	snd.Looped = false
-	snd.RollOffMaxDistance = 500
-	snd.Parent = model:FindFirstChildWhichIsA("BasePart") 
-	snd:Play()
-	
-	task.wait(1.5)
-
-	if not model.Parent or model:GetAttribute("HitboxTriggered") then return end
-
-	entity:Pause()
-
-
-task.spawn(function() 
-
-	FadeSub(model) 
-	end) 
-	
-	task.wait(1.2)
-
-
-	if model.Parent then
-		
-		model:Destroy()
-	end
-	
-	game.ReplicatedStorage.GameData.LatestRoom.Changed:Wait()
-	
-	local rooms = workspace:WaitForChild("CurrentRooms")
-local latest = game:GetService("ReplicatedStorage").GameData.LatestRoom
-
-local room, doors
-repeat
-	room = rooms:FindFirstChild(tostring(latest.Value))
-	doors = {}
-
-	if room then
-		for _, v in ipairs(room:GetDescendants()) do
-	if v.Name == "BlockedDoorModel" and math.random(1, 100) <= 60 then
-		table.insert(doors, v)
-	end
-end
-	end
-
-	task.wait(0.5)
-until #doors > 0
-
-local door = doors[math.random(1, #doors)]
-
-task.wait(1) 
-loadstring(game:HttpGet("https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Ripper"))()
-end
-
-
--- ===== FLING OBJECT (hitbox theo entity) =====
-local attachFlingHitbox
-do
-	local Debris = game:GetService("Debris")
-
-	local TARGET_MASS = 0
-	local HITBOX_SIZE = Vector3.new(60, 60, 60)
-
-	local FLING_SOUNDS = {
-		{id = 4004052860, pitch = 0.5, speed = 0.5},
-		{id = 2612674531, pitch = 1,   speed = 1},
-		{id = 7142857558, pitch = 0.5, speed = 0.5},
-		{id = 2174790942, pitch = 0.4, speed = 0.4},
-		{id = 7142843615, pitch = 0.4, speed = 0.4},
-		{id = 9125992545, pitch = 0.5, speed = 0.5},
-	}
-
-	local blacklist = {
-		"wardrobe","rafter","bed","rug","carpet","sideroom","key","drawer","breaker",
-		"table","desk","gold","dresser","rift","chest","floor","wall","door","ceiling",
-		"light","beam","model","chandelier","window","curtain","gate","stairs","vent",
-		"lattice","barrelstack","smoothie","rolltop","dupe","boards","crucifix",
-		"flashlight","moonfloat","lockpick","candle","skeleton key","fireplace"
-	}
-
-	local flungModels = setmetatable({}, {__mode = "k"}) -- mỗi object chỉ fling 1 lần
-
-	local function hasAncestorContaining(object, text)
-		local parent = object.Parent
-		while parent do
-			if parent:IsA("Model") then
-				if string.find(string.lower(parent.Name), text, 1, true) then
-					return true
-				end
-			end
-			if parent == CurrentRooms then break end
-			parent = parent.Parent
-		end
-		return false
-	end
-
-	local function isBlacklisted(object)
-		local name = string.lower(object.Name)
-
-		if object:IsA("BasePart") then
-			if string.find(name, "book", 1, true) then
-				return not hasAncestorContaining(object, "book")
-			end
-			if string.find(name, "light", 1, true) then
-				return not hasAncestorContaining(object, "book")
-			end
-			if string.find(name, "wall", 1, true) then
-				return not hasAncestorContaining(object, "pillar")
-			end
-			if string.find(name, "board", 1, true) then
-				return not hasAncestorContaining(object, "wooden")
-			end
-		end
-
-		for _, blacklistName in ipairs(blacklist) do
-			if string.find(name, blacklistName, 1, true) then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function isInside(instance, model)
-		return instance == model or instance:IsDescendantOf(model)
-	end
-
-	local function hasTargetParent(model, room)
-		local parent = model.Parent
-		while parent and parent ~= room do
-			if parent:IsA("Model") and not isBlacklisted(parent) then
-				return true
-			end
-			parent = parent.Parent
-		end
-		return false
-	end
-
-	local function shakeCollision(collision)
-		if not collision or collision.Anchored then return end
-
-		local mass = collision.AssemblyMass
-		local force = mass * 5
-
-		for i = 1, 8 do
-			if collision.Parent and not collision.Anchored then
-				local look = collision.CFrame.LookVector
-				look = Vector3.new(look.X, 0, look.Z)
-
-				if look.Magnitude > 0 then
-					look = look.Unit
-
-					local angle = math.rad(math.random(-60, 60))
-					local direction = CFrame.fromAxisAngle(Vector3.yAxis, angle):VectorToWorldSpace(look)
-					direction = Vector3.new(direction.X, 0, direction.Z).Unit
-
-					collision:ApplyImpulse(direction * force)
-					collision:ApplyAngularImpulse(
-						Vector3.new(math.random(-1, 1), math.random(-1, 1), math.random(-1, 1)) * mass * 15
-					)
-				end
-				task.wait(0.03)
-			end
-		end
-	end
-
-	-- tạo Collision + weld (y hệt setupModel của fling stuff)
-	local function buildCollision(model)
-		local existingCollision
-		local hasScriptCollision = false
-
-		for _, v in ipairs(model:GetDescendants()) do
-			if v:IsA("BasePart") and v.Name == "Collision" and v:GetAttribute("WindCollision") == true then
-				hasScriptCollision = true
-				if v:GetAttribute("Picked") ~= true then
-					existingCollision = v
-					break
-				end
-			end
-		end
-
-		if existingCollision then return existingCollision end
-		if hasScriptCollision then return nil end
-
-		local parts = {}
-		for _, v in ipairs(model:GetDescendants()) do
-			if v:IsA("BasePart") and v.Name ~= "Collision" and not isBlacklisted(v) then
-				table.insert(parts, v)
-			end
-		end
-		if #parts == 0 then return nil end
-
-		local cf, size = model:GetBoundingBox()
-		local volume = size.X * size.Y * size.Z
-		if volume <= 0 then return nil end
-
-		local density = math.clamp(TARGET_MASS / volume, 0.0001, 100)
-
-		local collision = Instance.new("Part")
-		collision.Name = "Collision"
-		collision.Size = size
-		collision.CFrame = cf
-		collision.Transparency = 1
-		collision.CanCollide = true
-		collision.CanTouch = true
-		collision.CanQuery = true
-		collision.CastShadow = false
-		collision.Anchored = true
-		collision.Massless = false
-		collision.CustomPhysicalProperties = PhysicalProperties.new(density, 0.3, 0.5, 1, 1)
-		collision:SetAttribute("WindCollision", true)
-		collision:SetAttribute("Picked", false)
-		collision.Parent = model
-
-		collision:GetPropertyChangedSignal("Anchored"):Connect(function()
-			if not collision.Anchored then
-				task.spawn(shakeCollision, collision)
-			end
-		end)
-
-		for _, v in ipairs(model:GetDescendants()) do
-			if v:IsA("WeldConstraint") or v:IsA("Weld") or v:IsA("ManualWeld")
-				or v:IsA("Motor6D") or v:IsA("Snap") or v:IsA("Glue") or v:IsA("RigidConstraint") then
-				local p0, p1 = v.Part0, v.Part1
-				if p0 and p1 and isInside(p0, model) ~= isInside(p1, model) then
-					v:Destroy()
-				end
-			end
-		end
-
-		for _, part in ipairs(parts) do
-			part.Anchored = false
-			part.CanCollide = false
-			part.CanTouch = false
-			part.CanQuery = false
-			part.Massless = true
-
-			local weld = Instance.new("WeldConstraint")
-			weld.Part0 = collision
-			weld.Part1 = part
-			weld.Parent = collision
-		end
-
-		return collision
-	end
-
-	local function playFlingSound(position)
-		local holder = Instance.new("Part")
-		holder.Name = "FlingSoundPart"
-		holder.Size = Vector3.new(0.2, 0.2, 0.2)
-		holder.Transparency = 1
-		holder.Anchored = true
-		holder.CanCollide = false
-		holder.CanTouch = false
-		holder.CanQuery = false
-		holder.CastShadow = false
-		holder.Position = position
-		holder.Parent = workspace
-
-		local data = FLING_SOUNDS[math.random(1, #FLING_SOUNDS)]
-
-		local sound = Instance.new("Sound")
-		sound.SoundId = "rbxassetid://" .. data.id
-		sound.PlaybackSpeed = data.speed
-		pcall(function() sound.Pitch = data.pitch end)
-		sound.TimePosition = 0.017
-		sound.Volume = 2
-		sound.RollOffMaxDistance = 190
-		sound.Parent = holder
-		sound:Play()
-
-		sound.Ended:Once(function()
-			holder:Destroy()
-		end)
-		Debris:AddItem(holder, 20)
-	end
-
-	local function flingModel(model)
-		if flungModels[model] then return end
-		flungModels[model] = true
-
-		local ok, cf = pcall(function()
-			return (model:GetBoundingBox())
-		end)
-		local center = ok and cf.Position or model:GetPivot().Position
-
-		local collision = buildCollision(model)
-		if not collision then return end
-
-		playFlingSound(center)
-
-		if collision.Anchored then
-			collision.Anchored = false -- signal Anchored sẽ gọi shakeCollision
-		else
-			task.spawn(shakeCollision, collision)
-		end
-	end
-
-	-- chọn object y hệt fling stuff: Model không blacklist và không có Model cha hợp lệ
-	local function resolveTarget(part)
-		local room = part
-		while room and room.Parent ~= CurrentRooms do
-			room = room.Parent
-		end
-		if not room or not room:IsA("Model") then return nil end
-
-		local current = part.Parent
-		while current and current ~= room do
-			if current:IsA("Model")
-				and not isBlacklisted(current)
-				and not hasTargetParent(current, room) then
-				return current
-			end
-			current = current.Parent
-		end
-		return nil
-	end
-
-	attachFlingHitbox = function(entityModel)
-		local rootPart = entityModel.PrimaryPart or entityModel:FindFirstChildWhichIsA("BasePart", true)
-		if not rootPart then return end
-
-		local cf = entityModel:GetBoundingBox()
-
-		local hitbox = Instance.new("Part")
-		hitbox.Name = "FlingHitbox"
-		hitbox.Size = HITBOX_SIZE
-		hitbox.CFrame = cf
-		hitbox.Transparency = 1
-		hitbox.CanCollide = false
-		hitbox.CanTouch = false
-		hitbox.CanQuery = false
-		hitbox.CastShadow = false
-		hitbox.Massless = true
-		hitbox.Anchored = false
-		hitbox.Parent = workspace
-
-		local weld = Instance.new("WeldConstraint")
-		weld.Part0 = rootPart
-		weld.Part1 = hitbox
-		weld.Parent = hitbox
-
-		local params = OverlapParams.new()
-		params.FilterType = Enum.RaycastFilterType.Include
-		params.FilterDescendantsInstances = {CurrentRooms}
-
-		local conn
-		local acc = 0
-
-		local function cleanup()
-			if conn then conn:Disconnect() conn = nil end
-			if hitbox then hitbox:Destroy() hitbox = nil end
-		end
-
-		conn = RunService.Heartbeat:Connect(function(dt)
-			if not hitbox or not entityModel.Parent then
-				cleanup()
-				return
-			end
-
-			acc += dt
-			if acc < 0.05 then return end
-			acc = 0
-
-			for _, part in ipairs(workspace:GetPartBoundsInBox(hitbox.CFrame, hitbox.Size, params)) do
-				if not part:IsDescendantOf(entityModel) then
-					local target = resolveTarget(part)
-					if target and not flungModels[target] then
-						flingModel(target)
+				wait(0.35)
+
+				SetAllParticlesTimeScale(entityModel, 0)
+
+				-- Lấy âm thanh từ GitHub
+				local Jumpscare = GetGitSound("https://github.com/eoyoustme/back/raw/main/Kill_with_static.mp3","Kill")
+				Jumpscare.Parent = workspace
+				Jumpscare.Volume = 1
+				Jumpscare.PlaybackSpeed = 1
+
+				-- 🔇 TẮT TẤT CẢ ÂM THANH TRONG ENTITY MODEL VÀ PART
+				for _, descendant in ipairs(entityModel:GetDescendants()) do
+					if descendant:IsA("Sound") then
+						descendant.Playing = false
+						descendant.Volume = 0
 					end
 				end
-			end
-		end)
 
-		entityModel.Destroying:Once(cleanup)
-		return cleanup
-	end
-end
--- ===== HẾT FLING OBJECT =====
+				-- 🎧 Phát âm thanh jumpscare
+				Jumpscare:Play()
 
-Module.Run = function(self, entity: any, copyEntity: boolean)
-	if copyEntity == true then
-		self:Run(CloneTable(entity), false)
-		return
-	end
+				local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
 
-	if entity.Model:GetAttribute("Running") then return end
+local Players = game:GetService("Players")
 
-	do
-		local rebounding = entity.Config.Rebounding
-		if rebounding.Enabled and (rebounding.Min <= 0 or rebounding.Max <= 0 or rebounding.Min > rebounding.Max) then
-			error(string.format(debug.traceback("Invalid rebounding minmax values: %s - %s"), rebounding.Min, rebounding.Max))
-		end
-	end
+local LocalPlayer = Players.LocalPlayer
+local MainUI = LocalPlayer.PlayerGui:WaitForChild("MainUI")
+local Jumpscares = MainUI
 
-	local model = entity.Model
-	local config = entity.Config
-	local debug = entity.Debug
-	local moveActive = true
-	local blaStarted = false
-local specialEntity = getgenv().RipperHiding == true
-local hidingMode = specialEntity
-local hidingDoor
+local Url = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/Place_131351567799504_Frame_Jumpscare_Ripper_1790262146.txt"
+local FileName = "Jumpscare_Ripper.txt"
 
-	if hidingMode then
-		getgenv().RipperHiding = false
-	end
-
-	model:SetAttribute("Running", true)
-	model:SetAttribute("SpecialEntity", specialEntity)
-	self.ActiveEntities[#self.ActiveEntities + 1] = entity
-
-	local spawnPoint: BasePart? = nil
-
-if hidingMode then
-	local rooms = workspace:WaitForChild("CurrentRooms")
-	local latest = game:GetService("ReplicatedStorage").GameData.LatestRoom
-
-	local room
-	repeat
-		room = rooms:FindFirstChild(tostring(latest.Value))
-		task.wait(0.1)
-	until room
-
-	local doors = {}
-
-	for _, v in ipairs(room:GetChildren()) do
-	if v:IsA("Model")
-		and v.Name == "BlockedDoorModel"
-		and v:GetAttribute("BrokeAlready") ~= true 
-		and v:GetAttribute("ForRipper") ~= true then
-
-		local col = v:FindFirstChild("Collision", true)
-		if col and col:IsA("BasePart") then
-			table.insert(doors, {door = v, col = col})
-		end
-	end
+if not isfile(FileName) then
+    writefile(FileName, game:HttpGet(Url))
 end
 
-	if #doors > 0 then
-		local chosen = doors[math.random(1, #doors)]
-hidingDoor = chosen.door
-hidingDoor:SetAttribute("BrokeAlready", true)
-		
-		local GOIN = GetGitSound(
-		"https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/ripprrgoingout.mp3?raw=true",
-		"LCKJDJJCJCJ"
-	)
+local Obj = game:GetObjects(getcustomasset(FileName))[1]
 
-	GOIN.Name = "GOINGOUT"
-	GOIN.Volume = 5
-	GOIN.PlaybackSpeed = 1
-	GOIN.Looped = false
-	GOIN.RollOffMaxDistance = 500
-	
-	
-
-		local col = chosen.col
-		local clone = col:Clone()
-		clone.Name = "RipperHidingCollision"
-		clone.CFrame = col.CFrame - col.CFrame.LookVector * -5
-		clone.Parent = hidingDoor
-		
-		GOIN.Parent = clone
-		GOIN:Play()
-
-		local light = Instance.new("SpotLight")
-		light.Name = "RipperHidingLight"
-		light.Color = Color3.fromRGB(255, 0, 0)
-		light.Range = 0
-		light.Brightness = 0
-		light.Face = Enum.NormalId.Back
-		light.Parent = clone
-
-		local start = TweenService:Create(light, TweenInfo.new(3), {
-	Range = 30,
-	Brightness = 4
-})
-
-start:Play()
-start.Completed:Wait()
-GOIN.Ended:Wait()
-
-light:Destroy() 
-
-spawnPoint = clone
-		
-		
-	end
-else
-	local rooms = CurrentRooms:GetChildren()
-
-	if config.Movement.Reversed then
-		spawnPoint = rooms[#rooms] and rooms[#rooms]:FindFirstChild("RoomExit")
-	else
-		spawnPoint = rooms[1] and rooms[1]:FindFirstChild("RoomEntrance")
-	end
+if Obj then
+    Obj.Parent = Jumpscares
 end
 
-if not spawnPoint then
-	model:SetAttribute("Running", false)
-end
+local LP = Players.LocalPlayer
+local PlayerGui = LP:WaitForChild("PlayerGui")
 
-model:PivotTo(spawnPoint.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0))
-model.Parent = workspace
-task.spawn(entity.RunCallback, entity, "OnSpawned")
+local UI = MainUI:WaitForChild("Jumpscare_Ripper", true)
 
-if not hidingMode then
-	attachFlingHitbox(model)
-end
-
-if hidingMode and hidingDoor then
-	for _, v in ipairs(hidingDoor:GetDescendants()) do
-		if v:IsA("BasePart") then
-			v.Transparency = 1
-		end
-	end
-
-	
-end
-
-	if not hidingMode then
-		local currentRoom = GetCurrentRoom(false)
-
-		if currentRoom then
-			if config.Lights.Flicker.Enabled then
-				Modules.Module_Events.flicker(currentRoom, config.Lights.Flicker.Duration)
-			end
-
-			if config.Earthquake.Enabled then
-				task.spawn(Earthquake)
-			end
-		end
-	end
-
-	task.spawn(function()
-		while entity:IsAlive() and task.wait() do
-			if model:GetAttribute("Paused")
-				or model:GetAttribute("HitboxTriggered")
-				or model:GetAttribute("CeasePaused")
-				or model:GetAttribute("RoomExitReached") then
-				continue
-			end
-
-			local origin = model:GetPivot().Position
-			local charOrigin = RootPart.Position
-			local dist = (charOrigin - origin).Magnitude
-			local inSight = false
-
-			if dist <= config.Damage.Range then
-				local params = RaycastParams.new()
-				params.FilterType = Enum.RaycastFilterType.Exclude
-				params.FilterDescendantsInstances = {
-					Character,
-					model,
-					CollectionService:GetTagged("HidingSpot")
-				}
-				inSight = workspace:Raycast(origin, charOrigin - origin, params) == nil
-			end
-
-			if Humanoid.Health > 0 then
-				local _, visible = Camera:WorldToViewportPoint(origin)
-				if visible then
-					task.spawn(entity.RunCallback, entity, "OnLookAt", inSight)
-				end
-			end
-
-			local room = GetRoomAtPoint(origin)
-
-			if room then
-				local index = tonumber(room.Name)
-
-				if index and index >= 0 and index ~= model:GetAttribute("LastEnteredRoom") then
-					model:SetAttribute("LastEnteredRoom", index)
-
-					local entered = model:FindFirstChild("RoomsEntered")
-
-					if entered then
-						local firstTime = entered:GetAttribute(room.Name) == nil
-						task.spawn(entity.RunCallback, entity, "OnEnterRoom", room, firstTime)
-
-						if firstTime then
-							entered:SetAttribute(room.Name, true)
-						end
-
-						local latestRoom = GetCurrentRoom(true)
-
-						if room ~= latestRoom then
-							if config.Lights.Shatter then
-								Modules.Module_Events.shatter(room)
-							elseif config.Lights.Repair then
-								FixRoomLights(room)
-							end
-						end
-					end
-				end
-			end
-
-			local usedCrucifix = false
-			local crucifixion = config.Crucifixion
-
-			if crucifixion.Enabled
-				and crucifixion.Range > 0
-				and dist <= crucifixion.Range
-				and inSight then
-
-				local hasTool, tool = PlayerHasItemEquipped("Crucifix")
-
-				if hasTool and tool and not model:GetAttribute("BeingBanished") then
-					if typeof(debug.CrucifixionOverwrite) == "function" then
-						entity:RunCallback("CrucifixionOverwrite")
-					else
-						model:SetAttribute("Paused", true)
-						CrucifixEntity(entity, tool)
-					end
-
-					usedCrucifix = true
-				end
-			end
-
-			if not model:GetAttribute("Paused") and not usedCrucifix then
-				local damage = config.Damage
-
-				if damage.Enabled
-					and damage.Range > 0
-					and Humanoid.Health > 0
-					and (not Character:GetAttribute("Hiding") or damage.IgnoreHiding)
-					and model:GetAttribute("Damage")
-					and not model:GetAttribute("BeingBanished")
-					and dist <= damage.Range
-					and inSight then
-
-					model:SetAttribute("Damage", false)
-					model:SetAttribute("HitboxTriggered", true)
-					DamagePlayer(entity)
-					break
-				end
-			end
-
-			local camShake = config.CameraShake
-
-			if (not hidingMode or model:GetAttribute("HidingMoving"))
-	and camShake.Enabled and camShake.Range > 0 and dist <= camShake.Range then
-				local cloned = {}
-
-				for i, v in next, camShake.Values do
-					cloned[i] = v
-				end
-
-				cloned[1] = camShake.Values[1] / camShake.Range * (camShake.Range - dist)
-				cloned[2] = camShake.Values[2] / camShake.Range * (camShake.Range - dist)
-
-				Modules.Main_Game.camShaker:ShakeOnce(table.unpack(cloned))
-			end
-		end
-	end)
-
-	if hidingMode then
-	local sounds = {}
-
-	for _, v in ipairs(model:GetDescendants()) do
-		if v:IsA("Sound") and (v.Name == "DoorOpen1" or v.Name == "DoorOpen2") then
-			table.insert(sounds, v)
-		end
-	end
-
-	if #sounds > 0 then
-		sounds[math.random(1, #sounds)]:Play()
-	end
-	
-	task.spawn(function()
-		task.wait(3)
-
-		if not entity:IsAlive() or model:GetAttribute("HitboxTriggered") then
-			return
-		end
-
-		local function move(cf, speed)
-			while entity:IsAlive()
-				and not model:GetAttribute("HitboxTriggered")
-				and not model:GetAttribute("Paused") do
-
-				local dt = RunService.Heartbeat:Wait()
-				local p = model:GetPivot()
-				local d = cf.Position - p.Position
-
-				if d.Magnitude <= 0.1 then
-					model:PivotTo(cf)
-					return true
-				end
-
-				model:PivotTo(p + d.Unit * math.min(speed * dt, d.Magnitude))
-			end
-
-			return false
-		end
-
-			task.spawn(entity.RunCallback, entity, "OnStartMoving")
-model:SetAttribute("HidingMoving", true)
-		attachFlingHitbox(model)
-		local rooms = CurrentRooms:GetChildren()
-
-		table.sort(rooms, function(a, b)
-			return (tonumber(a.Name) or 0) > (tonumber(b.Name) or 0)
-		end)
-
-		for _, room in ipairs(rooms) do
-			if not entity:IsAlive() or model:GetAttribute("HitboxTriggered") then
-				return
-			end
-
-			local nodes = GetNodesFromRoom(room, true)
-
-			for _, n in ipairs(nodes) do
-				if n.Name == "0" then
-					continue
-				end
-
-				if not move(
-	n.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0),
-	130
-) then
+if not UI then
+	warn("Ripper: Can't find Jumpscare_Ripper GUI")
 	return
 end
 
-				task.spawn(entity.RunCallback, entity, "OnReachedNode", n)
-			end
+local Static = MainUI:FindFirstChild("Static", true)
+local Crash = MainUI:FindFirstChild("Crash", true)
+
+local GrainSettings = {
+	Size = 50,
+	Speed = 100
+}
+
+local GrainIndex = 0
+local LastGrain = tick()
+
+local Alpha = Instance.new("NumberValue")
+Alpha.Value = 1
+
+local function NoiseImage()
+	if tick() - LastGrain >= 1 / (40 * (GrainSettings.Speed * 0.02)) then
+		LastGrain = tick()
+
+		local Old = UI:FindFirstChild("GrainImage" .. tostring(GrainIndex))
+
+		if Old then
+			Old.ImageTransparency = 1
 		end
 
-		if entity:IsAlive() and not model:GetAttribute("HitboxTriggered") then
-			entity:Despawn()
-		end
-	end)
+		GrainIndex = math.fmod(GrainIndex + 1, 12)
 
-	return
+		local New = UI:FindFirstChild("GrainImage" .. tostring(GrainIndex))
+
+		if New then
+			New.ImageTransparency = Alpha.Value
+			New.ImageColor3 = Color3.new(1, 1, 1)
+		end
+	end
 end
 
-	task.wait(config.Movement.Delay)
-	if not entity:IsAlive() then return end
+-- Reset GUI
+UI.Visible = false
 
-	task.spawn(entity.RunCallback, entity, "OnStartMoving")
+-- Crash sound
 
-	task.spawn(function()
-		while not specialEntity and moveActive and entity:IsAlive()
-			and not model:GetAttribute("HitboxTriggered") do
+-- Grain
+local Connection = RunService.RenderStepped:Connect(function()
+	NoiseImage()
+end)
 
-			local room = CurrentRooms:FindFirstChild(tostring(LatestRoom.Value))
+task.wait(1)
 
-			if room then
-				local door = room:FindFirstChild("Door")
+-- Show static
+UI.Visible = true
 
-				if door then
-					local dist = (model:GetPivot().Position - door:GetPivot().Position).Magnitude
+TweenService:Create(
+	Alpha,
+	TweenInfo.new(2),
+	{
+		Value = 0
+	}
+):Play()
 
-					if dist <= 8 then
-						blaStarted = true
-						moveActive = false
+if Static and Static:IsA("Sound") then
+	TweenService:Create(
+		Static,
+		TweenInfo.new(2),
+		{
+			Volume = 3
+		}
+	):Play()
+end
 
-						model:SetAttribute("RoomExitReached", true)
-						model:SetAttribute("CeasePaused", true)
-						entity:Pause()
+task.wait(2)
 
-						task.spawn(function()
-							RunBla(entity)
-						end)
+-- Hide
+UI.Visible = false
 
-						break
-					end
+if Connection then
+	Connection:Disconnect()
+end
+
+if Static and Static:IsA("Sound") then
+	TweenService:Create(
+		Static,
+		TweenInfo.new(1),
+		{
+			Volume = 0
+		}
+	):Play()
+end
+
+-- Reset grain
+for i = 0, 11 do
+	local Img = UI:FindFirstChild("GrainImage" .. tostring(i))
+
+	if Img then
+		Img.ImageTransparency = 1
+	end
+end
+
+Alpha:Destroy()
+				task.wait(0)
+
+				to = false
+
+				-- ?? Gi?t ngu?i choi
+				if humanoid then humanoid.Health = 0 end
+
+
+				ReplicatedStorage.GameStats["Player_".. player.Name].Total.DeathCause.Value = "Ripper"
+				
+				local sound = Instance.new("Sound")
+				sound.SoundId = "rbxassetid://4988621968"
+				sound.Volume = 7
+				sound.PlaybackSpeed = 0.6
+				sound.Parent = workspace
+				sound:Play()
+
+				-- ?? Cleanup
+				if entityModel and entityModel.Parent then
+					entityModel:Destroy()
 				end
-			end
 
-			task.wait(0.1)
-		end
-	end)
-
-	local stopCeaseCheck
-	local ripperDoor
-
-	model:SetAttribute("RipperSideroomFound", false)
-
-	task.spawn(function()
-	if specialEntity then return end
-	
-		local nodes = GetPathfindNodesAmbush(config)
-		if #nodes == 0 then return end
-
-		stopCeaseCheck = CeaseCheck(entity)
-
-		task.spawn(function()
-			while moveActive
-				and entity:IsAlive()
-				and not model:GetAttribute("HitboxTriggered")
-				and not model:GetAttribute("RipperSideroomFound") do
-
-				local room = GetRoomAtPoint(model:GetPivot().Position)
-
-				if room then
-					local door = FindRipperDoor(room)
-
-					if door then
-						ripperDoor = door
-						model:SetAttribute("RipperSideroomFound", true)
-						break
-					end
+				if lockConnection then
+					lockConnection:Disconnect()
 				end
 
-				task.wait()
-			end
-		end)
+				camera.CameraType = Enum.CameraType.Custom
 
-		for _, n in ipairs(nodes) do
-			if model:GetAttribute("HitboxTriggered")
-				or model:GetAttribute("RipperSideroomFound")
-				or not model.Parent then
-				break
-			end
+				if screenGui and screenGui.Parent then
+					screenGui:Destroy()
+				end
 
-			EntityMoveTo(
-				model,
-				n.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0),
-				config.Movement.Speed
-			)
-
-			if model:GetAttribute("HitboxTriggered")
-				or model:GetAttribute("RipperSideroomFound")
-				or not model.Parent then
-				break
-			end
-
-			task.spawn(entity.RunCallback, entity, "OnReachedNode", n)
-		end
-
-		moveActive = false
-
-		if stopCeaseCheck then
-			stopCeaseCheck()
-		end
-
-		if ripperDoor and entity:IsAlive()
-			and not model:GetAttribute("HitboxTriggered") then
-			RipperHide(entity, ripperDoor)
-		end
-	end)
-end
-
-
-if not getgenv()._internal_vynixu_entity_spawner then
-	getgenv()._internal_vynixu_entity_spawner = true
-	local function GetAmbient(room: Model): Color3
-		return room:GetAttribute("AmbientOriginal") :: Color3 or room:GetAttribute("Ambient") :: Color3 or Color3.fromRGB(67, 51, 56)
+				-- ?? Khôi ph?c di?u khi?n (ch? n?u nhân v?t chua ch?t s?m)
+				if humanoid and humanoid.Health > 0 then
+					humanoid.WalkSpeed = originalWalkSpeed
+					humanoid.JumpPower = originalJumpPower
+					controlsModule:Enable()
+				end
+			end)
+		elseif game.Players.LocalPlayer.Character:GetAttribute("Hiding") then
+			tween:Destroy()
+		end 
 	end
-	for _, room in next, CurrentRooms:GetChildren() do
-		Storage.Ambient[room] = GetAmbient(room)
-	end
-	CurrentRooms.ChildAdded:Connect(function(room: Model)
-		Storage.Ambient[room] = GetAmbient(room)
-	end)
-	workspace.DescendantRemoving:Connect(function(instance: Instance)
-		if instance.Name == "PathfindNodes" then
-			local latestRoom = GetCurrentRoom(true)
-			if latestRoom then
-				instance:Clone().Parent = latestRoom
-			end
-		end
-	end)
-end
+end)
 
-Module.Clear = function(self)
-	for _, entity in next, self.ActiveEntities do
-		entity:Despawn()
-	end
-end
 
-Module.Unload = function(self)
-	self:Clear()
-end
+--[[
 
-getgenv().RipperSpawnerBla = Module
-return Module
+DEVELOPER NOTE:
+By overwriting 'CrucifixionOverwrite' the default crucifixion callback will be replaced with your custom callback.
+
+entity:SetCallback("CrucifixionOverwrite", function()
+    print("Custom crucifixion callback")
+end)
+
+]]--
+
+---====== Run entity ======---
+
+entity:Run(true)
