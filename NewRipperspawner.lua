@@ -2,7 +2,7 @@
 -- ks
 
 if getgenv().RipperSpawnerBla then return getgenv().RipperSpawnerBla end
--- jxbbb
+-- jxbbbvv
 loadstring(game:HttpGet("https://raw.githubusercontent.com/RegularVynixu/Utilities/main/Functions.lua"))()
 local stopHitbox = false
 
@@ -1297,11 +1297,10 @@ do
 	local Debris = game:GetService("Debris")
 
 	local TARGET_MASS = 0
-	local HITBOX_SIZE = Vector3.new(30, 30, 30)
+	local HITBOX_SIZE = Vector3.new(60, 60, 60)
 
 	local FLING_SOUNDS = {
 		{id = 4004052860, pitch = 0.5, speed = 0.5},
-		{id = 2612674531, pitch = 1,   speed = 1},
 		{id = 7142857558, pitch = 0.5, speed = 0.5},
 		{id = 2174790942, pitch = 0.4, speed = 0.4},
 		{id = 7142843615, pitch = 0.4, speed = 0.4},
@@ -1501,8 +1500,8 @@ do
 		sound.PlaybackSpeed = data.speed
 		pcall(function() sound.Pitch = data.pitch end)
 		sound.TimePosition = 0.017
-		sound.Volume = 0.8
-		sound.RollOffMaxDistance = 170
+		sound.Volume = 2
+		sound.RollOffMaxDistance = 190
 		sound.Parent = holder
 		sound:Play()
 
