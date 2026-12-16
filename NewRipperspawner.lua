@@ -1501,7 +1501,7 @@ do
 		pcall(function() sound.Pitch = data.pitch end)
 		sound.TimePosition = 0.017
 		sound.Volume = 2
-		sound.RollOffMaxDistance = 190
+		sound.RollOffMaxDistance = 130
 		sound.Parent = holder
 		sound:Play()
 
@@ -1511,9 +1511,20 @@ do
 		Debris:AddItem(holder, 20)
 	end
 
+		local function isFlung(model)
+		if flungModels[model] then return true end
+		local p = model
+		while p and p ~= CurrentRooms do
+			if p:GetAttribute("EntityFlung") then return true end
+			p = p.Parent
+		end
+		return false
+	end
+
 	local function flingModel(model)
-		if flungModels[model] then return end
+		if isFlung(model) then return end
 		flungModels[model] = true
+		model:SetAttribute("EntityFlung", true) -- đánh dấu trước, chặn mọi lần sau
 
 		local ok, cf = pcall(function()
 			return (model:GetBoundingBox())
@@ -1522,6 +1533,8 @@ do
 
 		local collision = buildCollision(model)
 		if not collision then return end
+
+		collision:SetAttribute("Picked", true) -- script fling stuff gốc cũng sẽ bỏ qua
 
 		playFlingSound(center)
 
@@ -1550,6 +1563,38 @@ do
 			current = current.Parent
 		end
 		return nil
+	end
+
+	-- true nếu không có tường/vật chắn giữa origin và part
+	local function hasLineOfSight(origin, targetPart, target, entityModel, hitbox)
+		local ignore = {entityModel, hitbox}
+		if Character then table.insert(ignore, Character) end
+
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+
+		local dir = targetPart.Position - origin
+
+		for i = 1, 15 do
+			rp.FilterDescendantsInstances = ignore
+			local r = workspace:Raycast(origin, dir, rp)
+			if not r then return true end
+
+			local inst = r.Instance
+			if inst == targetPart or inst:IsDescendantOf(target) then
+				return true
+			end
+
+			if not inst:IsDescendantOf(CurrentRooms) then
+				table.insert(ignore, inst) -- không thuộc phòng (người chơi, entity khác...) thì bỏ qua
+			elseif resolveTarget(inst) then
+				table.insert(ignore, inst) -- object fling-được khác không tính là tường
+			else
+				return false -- tường / cửa / vật blacklist chắn
+			end
+		end
+		return true
 	end
 
 	attachFlingHitbox = function(entityModel)
@@ -1598,11 +1643,18 @@ do
 			if acc < 0.05 then return end
 			acc = 0
 
+			local origin = hitbox.Position
+			local failed = {}
+
 			for _, part in ipairs(workspace:GetPartBoundsInBox(hitbox.CFrame, hitbox.Size, params)) do
 				if not part:IsDescendantOf(entityModel) then
 					local target = resolveTarget(part)
-					if target and not flungModels[target] then
-						flingModel(target)
+					if target and not isFlung(target) and (failed[target] or 0) < 3 then
+						if hasLineOfSight(origin, part, target, entityModel, hitbox) then
+							flingModel(target)
+						else
+							failed[target] = (failed[target] or 0) + 1
+						end
 					end
 				end
 			end
