@@ -1,1027 +1,679 @@
-local testmode = false -- Bật/tắt chế độ test (true: bỏ qua điều kiện, false: giữ nguyên điều kiện cũ)
-
-local function GetGitSound(GithubSnd, SoundName)
-			local url = GithubSnd
-			if not isfile(SoundName .. ".mp3") then
-				writefile(SoundName .. ".mp3", game:HttpGet(url))
-			end
-			local sound = Instance.new("Sound")
-			sound.SoundId = (getcustomasset or getsynasset)(SoundName .. ".mp3")
-			return sound
-		end
-		
-		local gitSoundTemp2 = GetGitSound("https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/XRecorder_20261010_02.mp3?raw=true", "cpoxjdjcjcjfjj")
-
-local blaSound = Instance.new("Sound") 
-		blaSound.SoundId = gitSoundTemp2.SoundId
-		blaSound.PlaybackSpeed = 1
-		blaSound.Looped = false
-		blaSound.TimePosition = 0
-		blaSound.Volume = 2
-		blaSound.Parent = workspace 
-		blaSound.RollOffMaxDistance = 1000000000
-		
-		blaSound.Ended:Connect(function()
-		blaSound:Destroy() 
-		end) 
-
-local function GetRoom()
-	local currentRooms = workspace:FindFirstChild("CurrentRooms")
-	if not currentRooms then return nil end
-
-	local gameData = game.ReplicatedStorage:FindFirstChild("GameData")
-	local latestRoom = gameData and gameData:FindFirstChild("LatestRoom")
-
-	if latestRoom then
-		return currentRooms:FindFirstChild(tostring(latestRoom.Value))
-	end
-	return nil
-end
+local testmode = false -- true: bỏ qua điều kiện attribute
+local FLASH_TEXT = "insert your flashing text here"
+local PLAYER_RADIUS, PLAYER_CHANCE = 50, 0.3
+local RANGE_TIME, RESET_LIGHT, ALWAYS_BLA = 1.5, false, true
+local selectedWardrobe = nil
 
 local RunService = game:GetService("RunService")
+local TS = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local player = game.Players.LocalPlayer
 
-local victimScream
-local lastPullFinished = Instance.new("BindableEvent")
-
-local TweenService = game:GetService("TweenService")
-
--- Tải Asset an toàn (pcall giúp script không bị dừng nếu lỗi ID)
 local success, assets = pcall(function()
 	return game:GetObjects("rbxassetid://134261174233456")
 end)
-
 if not success or not assets or #assets == 0 then
-	warn("⚠️ Không thể tải được Asset! Kiểm tra lại ID hoặc bạn có đang dùng Executor/Plugin không.")
+	warn("⚠️ Không thể tải được Asset!")
 	return
 end
+
+local s = assets[1]
+s.Name = "Singularity"
+s.Parent = workspace
+
+----------------------------------------------------------------
+-- CEASESTOP: getgenv().CeaseStop = true để đóng băng
+----------------------------------------------------------------
+local CS = {frozen = false}
+local TweenService
+do
+	local tweens, goalSpeed, orig, extra = {}, {}, {}, {}
+	local prompts, anims, paused, mine = {}, {}, {}, {}
+	local pausedTotal, since, deadAt = 0, 0, nil
+
+	TweenService = {
+		Create = function(_, obj, info, goal)
+			local tw = TS:Create(obj, info, goal)
+			tweens[tw] = goal
+			if goal.PlaybackSpeed then goalSpeed[obj] = goal.PlaybackSpeed end
+			return tw
+		end,
+		GetValue = function(_, ...) return TS:GetValue(...) end,
+	}
+
+	function CS.clock()
+		return os.clock() - pausedTotal - (CS.frozen and os.clock() - since or 0)
+	end
+	function CS.gate()
+		while CS.frozen do RunService.Heartbeat:Wait() end
+	end
+	function CS.step()
+		RunService.Heartbeat:Wait()
+		CS.gate()
+	end
+	function CS.wait(t)
+		local elapsed = 0
+		repeat
+			local dt = RunService.Heartbeat:Wait()
+			if not CS.frozen then elapsed += dt end
+		until not CS.frozen and elapsed >= (t or 0)
+	end
+	function CS.delay(t, fn)
+		task.spawn(function() CS.wait(t) fn() end)
+	end
+
+	function CS.track(sound) table.insert(extra, sound) end
+	function CS.addPrompt(p) table.insert(prompts, p) if CS.frozen then p.Enabled = false end end
+	function CS.addAnim(a) table.insert(anims, {track = a, speed = 1}) end
+
+	local props = {Sound = "PlaybackSpeed", ParticleEmitter = "TimeScale", Beam = "TextureSpeed"}
+
+	local function objects()
+		local list = s:GetDescendants()
+		for _, v in ipairs(extra) do
+			if v.Parent then table.insert(list, v) end
+		end
+		return list
+	end
+
+	local function fade(obj, prop, value, time)
+		if mine[obj] then mine[obj]:Cancel() end
+		mine[obj] = TS:Create(obj, TweenInfo.new(time), {[prop] = value})
+		mine[obj]:Play()
+	end
+
+	local function pauseTweens()
+		for tw, goal in pairs(tweens) do
+			if tw.PlaybackState == Enum.PlaybackState.Playing then
+				if goal.PlaybackSpeed then
+					tw:Cancel()
+				else
+					tw:Pause()
+					paused[tw] = true
+				end
+			end
+		end
+	end
+
+	local function freeze()
+		CS.frozen, since = true, os.clock()
+		pauseTweens()
+		for _, v in ipairs(objects()) do
+			local prop = props[v.ClassName]
+			if prop then
+				orig[v] = orig[v] or v[prop]
+				fade(v, prop, 0, 0.5)
+			end
+		end
+		for _, p in ipairs(prompts) do
+			if p.Parent then p.Enabled = false end
+		end
+		for _, a in ipairs(anims) do
+			a.speed = a.track.Speed
+			a.track:AdjustSpeed(0)
+		end
+	end
+
+	local function resume()
+		pausedTotal += os.clock() - since
+		CS.frozen = false
+		for _, v in ipairs(objects()) do
+			local prop = props[v.ClassName]
+			if prop and orig[v] then
+				local value = orig[v]
+				if v:IsA("Sound") then value = goalSpeed[v] or value end
+				fade(v, prop, value, 0.8)
+			end
+		end
+		for tw in pairs(paused) do tw:Play() end
+		table.clear(paused)
+		for _, p in ipairs(prompts) do
+			if p.Parent then p.Enabled = true end
+		end
+		for _, a in ipairs(anims) do
+			a.track:AdjustSpeed(a.speed)
+		end
+	end
+
+	local conn
+	conn = RunService.Heartbeat:Connect(function()
+		local want = getgenv().CeaseStop == true
+		if want ~= CS.frozen then
+			if want then freeze() else resume() end
+		end
+		if CS.frozen then
+			pauseTweens()
+		elseif not s.Parent then
+			deadAt = deadAt or CS.clock()
+			if CS.clock() - deadAt > 15 then conn:Disconnect() end
+		end
+	end)
+end
+
+----------------------------------------------------------------
+-- SETUP
+----------------------------------------------------------------
+local SOUND_URL = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/XRecorder_20261010_02.mp3?raw=true"
+local SOUND_FILE = "cpoxjdjcjcjfjj.mp3"
+if not isfile(SOUND_FILE) then
+	writefile(SOUND_FILE, game:HttpGet(SOUND_URL))
+end
+
+local blaSound = Instance.new("Sound")
+blaSound.SoundId = (getcustomasset or getsynasset)(SOUND_FILE)
+blaSound.Volume = 2
+blaSound.RollOffMaxDistance = 1000000000
+blaSound.Parent = workspace
+blaSound.Ended:Connect(function() blaSound:Destroy() end)
+CS.track(blaSound)
 
 local CameraShaker = require(game.ReplicatedStorage:WaitForChild("CameraShaker"))
 local camera = workspace.CurrentCamera
 
-local spawnShake = CameraShaker.new(Enum.RenderPriority.Camera.Value, function(shakeCf)
-	camera.CFrame = camera.CFrame * shakeCf
-end)
+local function NewShaker()
+	local shaker = CameraShaker.new(Enum.RenderPriority.Camera.Value, function(cf)
+		if not CS.frozen then camera.CFrame = camera.CFrame * cf end
+	end)
+	shaker:Start()
+	return shaker
+end
+local spawnShake = NewShaker()
 
-spawnShake:Start()
+local spawnSounds, spawnParticles = {}, {}
 
-spawnShake:ShakeOnce(
-	15,   -- Magnitude (mạnh)
-	12,   -- Roughness
-	0.05, -- FadeIn
-	0.45, -- FadeOut
-	0,    -- PositionInfluence
-	0.8   -- RotationInfluence
-)
-
-local s = assets[1]
-s.Name = "Singularity" -- Đổi tên để tránh lỗi Infinite Yield
-s.Parent = workspace
-
-for _, v in ipairs(s:GetDescendants()) do
-	if v:IsA("ParticleEmitter") and v.Name == "Face11" then
-		v.Texture = "rbxassetid://109425641377249"
-	end
+local function Darken(c)
+	local h, sat, val = c:ToHSV()
+	return Color3.fromHSV(h, sat, val / 3)
 end
 
-for _, v in ipairs(s:GetDescendants()) do
-	if v:IsA("ParticleEmitter") then
-
-		if v.Name == "Face11" then
-			v.Texture = "rbxassetid://109425641377249"
-			v.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
-		end
+local function Recolor(sequence, fn)
+	local keys = {}
+	for _, kp in ipairs(sequence.Keypoints) do
+		table.insert(keys, ColorSequenceKeypoint.new(kp.Time, fn(kp.Value)))
 	end
+	return ColorSequence.new(keys)
 end
-
-local spawnSounds = {}
-local spawnParticles = {}
 
 for _, v in ipairs(s:GetDescendants()) do
 	if v:IsA("Sound") then
 		spawnSounds[v] = v.PlaybackSpeed
 		v.PlaybackSpeed = 0
-
 	elseif v:IsA("ParticleEmitter") then
-		local originalColor = v.Color
-		spawnParticles[v] = originalColor
-
-		local keypoints = {}
-
-		for _, kp in ipairs(originalColor.Keypoints) do
-			local h, sat, val = kp.Value:ToHSV()
-
-			table.insert(keypoints, ColorSequenceKeypoint.new(
-				kp.Time,
-				Color3.fromHSV(h, sat, val / 3)
-			))
+		if v.Name == "Face11" then
+			v.Texture = "rbxassetid://109425641377249"
+			v.Color = ColorSequence.new(Color3.new(1, 1, 1))
 		end
-
-		v.Color = ColorSequence.new(keypoints)
-	end
-end
-
-for _, v in ipairs(s:GetDescendants()) do
-	if v:IsA("Beam") then
+		spawnParticles[v] = v.Color
+		v.Color = Recolor(v.Color, Darken)
+	elseif v:IsA("Beam") then
 		v.Brightness = 1
 		v.LightEmission = 0
 		v.LightInfluence = 1
-	end
-end
-
-for _, v in ipairs(s:GetDescendants()) do
-	if v:IsA("Beam") then
 		v.Color = ColorSequence.new(Color3.fromRGB(255, 143, 143))
 	end
 end
 
 local entity = s:FindFirstChild("Singu") or s
-if not entity then
-	return
+
+local function EntityCFrame()
+	return entity:IsA("Model") and entity:GetPivot() or entity.CFrame
 end
 
-task.wait(0.2)
-
-local light = Instance.new("PointLight")
-light.Color = Color3.fromRGB(255,148,148)
-light.Range = 100
-light.Enabled = false
-light.Brightness = 4
-
-local lightPart = entity
-
-if entity:IsA("Model") then
-	lightPart =
-		entity.PrimaryPart
-		or entity:FindFirstChildWhichIsA("BasePart", true)
+local function PlaceEntity(cf)
+	if entity:IsA("Model") then entity:PivotTo(cf) else entity.CFrame = cf end
 end
 
-if lightPart then
-	light.Parent = lightPart
+local function GetRoom()
+	local rooms = workspace:FindFirstChild("CurrentRooms")
+	local data = game.ReplicatedStorage:FindFirstChild("GameData")
+	local latest = data and data:FindFirstChild("LatestRoom")
+	return rooms and latest and rooms:FindFirstChild(tostring(latest.Value))
 end
-
-local spawnTweenInfo = TweenInfo.new(
-	1,
-	Enum.EasingStyle.Quint,
-	Enum.EasingDirection.Out
-)
-
-for sound, originalSpeed in pairs(spawnSounds) do
-	if sound.Parent then
-		TweenService:Create(
-			sound,
-			spawnTweenInfo,
-			{PlaybackSpeed = originalSpeed}
-		):Play()
-	end
-end
-
-task.spawn(function()
-	local startTime = tick()
-
-	while true do
-		local alpha = math.clamp(
-			(tick() - startTime) / 1.5,
-			0,
-			1
-		)
-
-		local eased = TweenService:GetValue(
-			alpha,
-			Enum.EasingStyle.Quint,
-			Enum.EasingDirection.Out
-		)
-
-		for emitter, originalColor in pairs(spawnParticles) do
-			if emitter.Parent then
-				local keypoints = {}
-
-				for i, kp in ipairs(originalColor.Keypoints) do
-					local c = kp.Value
-
-					local h, sat, val = c:ToHSV()
-
-local darkColor = Color3.fromHSV(
-	h,
-	sat,
-	val / 3
-)
-
-					table.insert(
-						keypoints,
-						ColorSequenceKeypoint.new(
-							kp.Time,
-							darkColor:Lerp(c, eased)
-						)
-					)
-				end
-
-				emitter.Color = ColorSequence.new(keypoints)
-			end
-		end
-
-		if alpha >= 1 then
-			break
-		end
-
-		RunService.Heartbeat:Wait()
-	end
-
-	for emitter, originalColor in pairs(spawnParticles) do
-		if emitter.Parent then
-			emitter.Color = originalColor
-		end
-	end
-end)
-
--- Tìm kiếm entity "Singu" bên trong asset
 
 local room = GetRoom()
 if not room then
+	s:Destroy()
 	return
 end
 
-local selectedDoorNormal = nil
 
--- Quét liên tục lọc các DoorNormal thỏa mãn điều kiện
-while true do
-	local validDoorNormals = {}
-	
-	for _, v in ipairs(room:GetDescendants()) do
-		if v:IsA("Model") and v.Name == "DoorNormal" then
-			local doorPart = v:FindFirstChild("Hidden")
-			if doorPart and doorPart:IsA("BasePart") then
-				if testmode then
-					-- Testmode: Bỏ qua mọi điều kiện attribute, chỉ cần là DoorNormal có phần Hidden
-					table.insert(validDoorNormals, v)
-				else
-					-- Chế độ thường: Chấp nhận nếu CÓ attribute "Singular" VÀ KHÔNG CÓ attribute "Singulared"
-					local hasSingular = v:GetAttribute("Singular")
-					local hasSingulared = v:GetAttribute("Singulared")
-					
-					if hasSingular and (not hasSingulared) then
-						table.insert(validDoorNormals, v)
-					end
+----------------------------------------------------------------
+-- ENTITY
+----------------------------------------------------------------
+local blacklist = {}
+for _, name in ipairs({
+	"Drawer", "Dresser", "Rafter", "LightStand", "Chandelier", "KeyObtain", "Wardrobe",
+	"Crucifix", "Lighter", "Lockpick", "Flashlight", "Skeleton_Key", "BlockedDoorModel",
+	"Door", "DoorNormal", "Table", "Table_Cloth", "End_DoorFrame", "Start_DoorFrame",
+	"DropCeiling", "Bed", "Double_Bed", "Curtain", "Sideroom27", "Sideroom28",
+	"Sideroom29", "Sideroom30", "Sideroom31", "Window", "Window_Tall", "Rug",
+}) do
+	blacklist[name] = true
+end
+
+local function playSound(name)
+	CS.gate()
+	local sound = s:FindFirstChild(name, true)
+	if not (sound and sound:IsA("Sound")) then return end
+	if name == "Chained" then
+		local clone = sound:Clone()
+		clone.Parent = sound.Parent
+		clone:Play()
+	else
+		sound:Play()
+	end
+end
+
+local function RunEntity()
+	CS.gate()
+
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(255, 148, 148)
+	light.Range = 100
+	light.Brightness = 4
+	light.Enabled = false
+	light.Parent = entity:IsA("Model")
+		and (entity.PrimaryPart or entity:FindFirstChildWhichIsA("BasePart", true))
+		or entity
+
+	for sound, speed in pairs(spawnSounds) do
+		if sound.Parent then
+			TweenService:Create(sound, TweenInfo.new(1, Enum.EasingStyle.Quint), {PlaybackSpeed = speed}):Play()
+		end
+	end
+
+	task.spawn(function()
+		local start = CS.clock()
+		local alpha = 0
+		while alpha < 1 do
+			CS.step()
+			alpha = math.clamp((CS.clock() - start) / 1.5, 0, 1)
+			local eased = TweenService:GetValue(alpha, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+			for emitter, original in pairs(spawnParticles) do
+				if emitter.Parent then
+					emitter.Color = Recolor(original, function(c)
+						return Darken(c):Lerp(c, eased)
+					end)
 				end
 			end
 		end
+	end)
+
+	for _, name in ipairs({"Scare", "caught", "ScreamingInPublicBathroomsPrank"}) do
+		playSound(name)
+		local sound = s:FindFirstChild(name, true)
+		if sound then sound.TimePosition = 0 end
 	end
-	
-	if #validDoorNormals == 0 then
+
+	local char = player.Character or player.CharacterAdded:Wait()
+	local hum = char:WaitForChild("Humanoid", 5)
+	local hrp = char:WaitForChild("HumanoidRootPart", 5)
+	if not (hum and hrp) then
 		s:Destroy()
 		return
 	end
-	
-	-- Random chọn 1 model trong danh sách hợp lệ
-	local randomDoorNormal = validDoorNormals[math.random(1, #validDoorNormals)]
-	local doorPart = randomDoorNormal:FindFirstChild("Hidden")
-	
-	if doorPart and doorPart:IsA("BasePart") then
-		-- Đánh dấu đã dùng qua để không bị chọn lại
-		randomDoorNormal:SetAttribute("Singulared", true)
-		selectedDoorNormal = randomDoorNormal
-		
-		-- Lấy CFrame và LookVector của Hidden Part
-		local doorCFrame = doorPart.CFrame
-		local doorPos = doorCFrame.Position
-		local doorLook = doorCFrame.LookVector
 
-		-- Spawn entity cùng độ cao với Hidden, lùi lại đằng sau và quay hướng cùng LookVector
-		local spawnPosition = doorPos - (doorLook * -4.7)
-		local spawnCFrame = CFrame.new(spawnPosition.X, doorPos.Y, spawnPosition.Z) * CFrame.lookAt(Vector3.zero, doorLook)
+	local Gui = Instance.new("ScreenGui")
+	Gui.Name = "FlashingText"
+	Gui.ResetOnSpawn = false
+	Gui.IgnoreGuiInset = true
+	Gui.Enabled = false
+	Gui.Parent = player:WaitForChild("PlayerGui")
 
-		if entity:IsA("Model") then
-			entity:PivotTo(spawnCFrame)
-		else
-			entity.CFrame = spawnCFrame
-		end
-		
-		break
+	local Text = Instance.new("TextLabel")
+	Text.Size = UDim2.fromOffset(900, 70)
+	Text.Position = UDim2.fromScale(0.5, 0.5)
+	Text.AnchorPoint = Vector2.new(0.5, 0.5)
+	Text.BackgroundTransparency = 1
+	Text.Text = FLASH_TEXT
+	Text.TextColor3 = Color3.new(1, 1, 1)
+	Text.TextSize = 55
+	Text.ZIndex = 2
+	Text.FontFace = Font.new("rbxasset://fonts/families/Roboto.json")
+	Text.Parent = Gui
+
+	local Image = Instance.new("ImageLabel")
+	Image.Size = UDim2.fromScale(1, 1)
+	Image.BackgroundTransparency = 1
+	Image.Image = "rbxassetid://73640291479731"
+	Image.ImageTransparency = 1
+	Image.ScaleType = Enum.ScaleType.Stretch
+	Image.Parent = Gui
+
+	local swallowed = false
+
+	local function Distance()
+		return (hrp.Position - EntityCFrame().Position).Magnitude
 	end
-end
 
-
--- Hàm phát âm thanh an toàn trong Asset/Model s
-local function playSound(soundName)
-		local sound = s:FindFirstChild(soundName, true)
-		if sound and sound:IsA("Sound") then
-		if sound.Name == "Chained" then
-		local clone = sound:Clone() 
-		clone.Parent = sound.Parent
-			clone:Play()
+	-- Chữ nhấp nháy
+	task.spawn(function()
+		while Gui.Parent and not swallowed and s.Parent do
+			if Distance() <= 13 then
+				Gui.Enabled = true
+				Text.TextTransparency = 1
+				CS.wait(0.05)
+				Text.TextTransparency = 0
+				CS.wait(0.05)
 			else
-			sound:Play() 
-		end
-		end
-	end
-
-playSound("Scare")
-playSound("caught")
-playSound("ScreamingInPublicBathroomsPrank")
-
-local time = entity:FindFirstChild("caught", true)
-if time then time.TimePosition = 0 end
-local time2 = entity:FindFirstChild("Scare", true)
-if time2 then time2.TimePosition = 0 end
-local time3 = entity:FindFirstChild("ScreamingInPublicBathroomsPrank", true)
-if time3 then time3.TimePosition = 0 end
-
-local player = game.Players.LocalPlayer
-local char = player.Character or player.CharacterAdded:Wait()
-local hum = char:WaitForChild("Humanoid", 5)
-local hrp = char:WaitForChild("HumanoidRootPart", 5)
-
-local PlayerGui = player:WaitForChild("PlayerGui")
-
-local Gui = Instance.new("ScreenGui")
-Gui.Name = "FlashingText"
-Gui.ResetOnSpawn = false
-Gui.IgnoreGuiInset = true
-Gui.Enabled = false
-Gui.Parent = PlayerGui
-
-local Text = Instance.new("TextLabel")
-Text.Size = UDim2.fromOffset(900, 70)
-Text.Position = UDim2.fromScale(0.5, 0.5)
-Text.AnchorPoint = Vector2.new(0.5, 0.5)
-Text.BackgroundTransparency = 1
-Text.Text = "insert your flashing text here"
-Text.TextColor3 = Color3.new(1, 1, 1)
-Text.TextSize = 55
-Text.ZIndex = 2
-Text.FontFace = Font.new(
-	"rbxasset://fonts/families/Roboto.json",
-	Enum.FontWeight.Regular,
-	Enum.FontStyle.Normal
-)
-Text.Parent = Gui
-
-local Image = Instance.new("ImageLabel")
-Image.Size = UDim2.fromScale(1, 1)
-Image.Position = UDim2.fromScale(0.5, 0.5)
-Image.AnchorPoint = Vector2.new(0.5, 0.5)
-Image.BackgroundTransparency = 1
-Image.Image = "rbxassetid://73640291479731"
-Image.ImageTransparency = 1
-Image.ZIndex = 1
-Image.Parent = Gui
-Image.ScaleType = Enum.ScaleType.Stretch
-local swallowed = false
-
-task.spawn(function()
-	local flashing = false
-
-	while Gui.Parent and not swallowed do
-		local entityPos = entity:IsA("Model") and entity:GetPivot().Position or entity.Position
-		local dist = (hrp.Position - entityPos).Magnitude
-
-		if dist <= 13 then
-			if not flashing then
-				flashing = true
-
-				task.spawn(function()
-					while flashing and Gui.Parent and not swallowed do
-						Gui.Enabled = true
-						Text.TextTransparency = 1
-						task.wait(0.05)
-
-						Text.TextTransparency = 0
-						task.wait(0.05)
-					end
-
-					Gui.Enabled = false
-					Text.TextTransparency = 1
-				end)
+				Gui.Enabled = false
+				CS.wait(0.1)
 			end
-		else
-			flashing = false
 		end
-
-		task.wait(0.1)
-	end
-end)
-
-task.spawn(function()
-	while s.Parent and entity.Parent and hrp.Parent do
-		local entityPos = entity:IsA("Model") and entity:GetPivot().Position or entity.Position
-		local dist = (hrp.Position - entityPos).Magnitude
-
-		if dist <= 20 and not swallowed then
-			local alpha = math.clamp(1 - dist / 20, 0, 1)
-
-			-- Xa = trong suốt, gần = hiện rõ
-			Image.ImageTransparency = 1 - alpha
-		else
-			Image.ImageTransparency = 1
-		end
-
-		task.wait()
-	end
-end)
-
-task.spawn(function()
-	while s.Parent and entity.Parent and hrp.Parent do
-		local entityPos = entity:IsA("Model") and entity:GetPivot().Position or entity.Position
-		local dist = (hrp.Position - entityPos).Magnitude
-
-		if dist <= 30 then
-			local alpha = 1 - (dist / 30)
-
-			spawnShake:ShakeOnce(
-				1 + alpha * 1.65, -- Magnitude (0.35 -> 2)
-				5,                  -- Roughness
-				0.01,               -- FadeIn
-				0.1,               -- FadeOut
-				0,                  -- PositionInfluence
-				0.25                -- RotationInfluence
-			)
-		end
-
-		task.wait(0.1)
-	end
-end)
-
-task.wait(1.4) 
-
-
-for _, v in ipairs(s:GetDescendants()) do
-	if v:IsA("Sound") then
-		v:Stop()
-	end
-end
-
-if hum and hrp then
-	local entityPos = entity:IsA("Model") and entity:GetPivot().Position or entity.Position
-	local TweenService = game:GetService("TweenService")
-	local Lighting = game:GetService("Lighting")
-	local targetCFrame = entity:IsA("Model") and entity:GetPivot() or entity.CFrame
-
-	local targets = {}
-	local processedModels = {}
-	local processedParts = {}
-
-	-- 1. KIỂM TRA NẾU PLAYER Ở TRONG BÁN KÍNH 25 STUDS -> TÍNH LÀ 1 MỤC TIÊU
-	local playerDistance = (hrp.Position - entityPos).Magnitude
-
-if playerDistance <= 50 and math.random() <= 0.3 then
-	table.insert(targets, {
-		instance = hrp,
-		distance = playerDistance,
-		isModel = false,
-		isPlayer = true
-	})
-end
-
-	-- 2. TÌM CÁC VẬT THỂ XUNG QUANH
-	local overlapParams = OverlapParams.new()
-	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-	overlapParams.FilterDescendantsInstances = {s, char} -- Loại trừ quái và người chơi
-
-	local nearbyParts = workspace:GetPartBoundsInRadius(entityPos, 200, overlapParams)
-
-local blacklist = {
-	Drawer = true,
-	Dresser = true,
-	Rafter = true,
-	LightStand = true,
-	Chandelier = true,
-	KeyObtain = true,
-	Wardrobe = true,
-	Crucifix = true, 
-	Lighter = true, 
-	Lockpick = true, 
-	Flashlight = true, 
-	Skeleton_Key = true, 
-	BlockedDoorModel = true, 
-	Door = true,
-	DoorNormal = true,
-	Table = true,
-	Table_Cloth = true, 
-	End_DoorFrame = true, 
-	Start_DoorFrame = true, 
-	DropCeiling = true, 
-	Bed = true, 
-	Double_Bed = true, 
-	Curtain = true, 
-	Sideroom29 = true, 
-	Sideroom28 = true, 
-	Sideroom30 = true, 
-	Sideroom27 = true, 
-	Sideroom31 = true, 
-	Window = true, 
-	Window_Tall = true, 
-	Rug = true
-}
-
-for _, part in ipairs(nearbyParts) do
-	local assets = room:FindFirstChild("Assets")
-if not assets or not part:IsDescendantOf(assets) then
-	continue
-end
-
-	local model = part:FindFirstAncestorOfClass("Model")
-	local blocked = false
-local cur = model
-
-while cur and cur ~= room do
-	if blacklist[cur.Name] then
-		blocked = true
-		break
-	end
-	cur = cur.Parent
-end
-
-if blocked then
-	continue
-end
-
-	if not model or model == s or model == char
-		or model == selectedWardrobe
-		or processedModels[model] then
-		continue
-	end
-
-	if not model:IsDescendantOf(room) then
-		continue
-	end
-
-	if blacklist[model.Name] then
-	continue
-end
-
-local name = model.Name:lower()
-if name:find("floor") or name:find("wall") then
-	continue
-end
-
-	local pos = model:GetPivot().Position
-	processedModels[model] = true
-
-	table.insert(targets, {
-		instance = model,
-		distance = (pos - entityPos).Magnitude,
-		isPlayer = false,
-		isModel = true
-	})
-end
-
-	-- Sắp xếp mục tiêu theo khoảng cách gần nhất
-	table.sort(targets, function(a, b)
-		return a.distance < b.distance
+		Gui.Enabled = false
 	end)
 
-	local maxPull = math.min(#targets, math.random(15,20))
-
-local totalPullWindow = 0
-
-local pullDelay = maxPull > 1
-	and totalPullWindow / (maxPull - 1)
-	or 0
-	
-	local instancesToDestroy = {}
-
-	-- Tìm 2 Chain gốc trong Entity
-	local chainStart1 = entity:FindFirstChild("ChainStart1", true)
-	local chainStart2 = entity:FindFirstChild("ChainStart2", true)
-
-	local templateChains = {}
-	if chainStart1 and chainStart1:FindFirstChild("SingularityChain") then
-		table.insert(templateChains, {origin = chainStart1, beam = chainStart1.SingularityChain})
-	end
-	if chainStart2 and chainStart2:FindFirstChild("SingularityChain") then
-		table.insert(templateChains, {origin = chainStart2, beam = chainStart2.SingularityChain})
-	end
-
-	local createdBeams = {}
-	local createdAttachments = {}
-	local playerChained = false
-	local playerTarget
-	local chainTasks = {}
-	
+	-- Ảnh màn hình
 	task.spawn(function()
-	local start = tick()
-
-	while tick() - start < 0.3 and light and light.Parent do
-		light.Enabled = true
-		task.wait(0.1)
-
-		light.Enabled = false
-		task.wait(0.1)
-	end
-
-	if light and light.Parent then
-		light.Enabled = false
-	end
-end)
-
-	for i = 1, maxPull do
-		local target = targets[i]
-
-		if target.isPlayer then
-			playerTarget = target
-			continue
+		while s.Parent and hrp.Parent and not swallowed do
+			Image.ImageTransparency = math.clamp(Distance() / 20, 0, 1)
+			CS.wait()
 		end
+	end)
 
-		local targetPart = target.instance
-local targetAttPart = targetPart:IsA("Model")
-	and (targetPart.PrimaryPart or targetPart:FindFirstChildWhichIsA("BasePart", true))
-	or targetPart
-
-if not targetAttPart then
-	continue
-end
-
-table.insert(instancesToDestroy, targetPart)
-
-		if targetPart and #templateChains > 0 then
-			local template = templateChains[((i - 1) % #templateChains) + 1]
-			local originAtt = template.origin:IsA("Attachment") and template.origin or template.origin:FindFirstChildWhichIsA("Attachment")
-
-			if not originAtt then
-				originAtt = Instance.new("Attachment")
-				originAtt.Name = "SingularityChainOriginAtt"
-				originAtt.Parent = template.origin
-				table.insert(createdAttachments, originAtt)
+	-- Rung camera
+	task.spawn(function()
+		while s.Parent and hrp.Parent do
+			local dist = Distance()
+			if dist <= 30 then
+				spawnShake:ShakeOnce(1 + (1 - dist / 30) * 1.65, 5, 0.01, 0.1, 0, 0.25)
 			end
-
-			local targetAtt = Instance.new("Attachment")
-			targetAtt.Name = "SingularityChainTargetAtt"
-			targetAtt.Position = Vector3.zero
-			targetAtt.Parent = targetAttPart
-			table.insert(createdAttachments, targetAtt)
-
-			local fakePart = Instance.new("Part")
-			fakePart.Name = "ChainTween"
-			fakePart.Size = Vector3.new(0.1, 0.1, 0.1)
-			fakePart.Transparency = 1
-			fakePart.CanCollide = false
-			fakePart.CanQuery = false
-			fakePart.CanTouch = false
-			fakePart.Anchored = true
-			fakePart.CFrame = originAtt.WorldCFrame
-			fakePart.Parent = workspace
-			table.insert(instancesToDestroy, fakePart)
-
-			local fakeAtt = Instance.new("Attachment")
-			fakeAtt.Parent = fakePart
-			table.insert(createdAttachments, fakeAtt)
-
-			local beamToUse
-			if i <= #templateChains then
-				beamToUse = template.beam
-			else
-				beamToUse = template.beam:Clone()
-				beamToUse.Parent = template.origin
-				table.insert(createdBeams, beamToUse)
-			end
-
-			beamToUse.Attachment0 = originAtt
-			beamToUse.Attachment1 = fakeAtt
-			beamToUse.Enabled = true
-
-			local chainTime = math.clamp(target.distance / 10000, 0.001, 0.01)
-			local chainTween = TweenService:Create(
-				fakePart,
-				TweenInfo.new(chainTime, Enum.EasingStyle.Linear),
-				{CFrame = targetAtt.WorldCFrame}
-			)
-
-			table.insert(chainTasks, task.spawn(function()
-				chainTween:Play()
-				chainTween.Completed:Wait()
-
-				if beamToUse.Parent and targetAtt.Parent then
-					beamToUse.Attachment1 = targetAtt
-					playSound("Chained")
-				end
-
-				if fakePart.Parent then
-					fakePart:Destroy()
-				end
-			end))
+			CS.wait(0.1)
 		end
+	end)
+
+	CS.wait(1.4)
+	for _, v in ipairs(s:GetDescendants()) do
+		if v:IsA("Sound") then v:Stop() end
 	end
 
-	for _, thread in ipairs(chainTasks) do
-		task.wait()
+	-- TÌM MỤC TIÊU
+	local targetCFrame = EntityCFrame()
+	local entityPos = targetCFrame.Position
+	local roomAssets = room:FindFirstChild("Assets")
+
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {s, char, selectedWardrobe}
+
+	local targets, seen = {}, {}
+	for _, part in ipairs(workspace:GetPartBoundsInRadius(entityPos, 200, params)) do
+		if not (roomAssets and part:IsDescendantOf(roomAssets)) then continue end
+		local model = part:FindFirstAncestorOfClass("Model")
+		if not model or seen[model] or not model:IsDescendantOf(room) then continue end
+
+		local blocked, cur = false, model
+		while cur and cur ~= room do
+			if blacklist[cur.Name] then blocked = true break end
+			cur = cur.Parent
+		end
+		local lower = model.Name:lower()
+		if blocked or lower:find("floor") or lower:find("wall") then continue end
+
+		seen[model] = true
+		table.insert(targets, {instance = model, distance = (model:GetPivot().Position - entityPos).Magnitude})
+	end
+	table.sort(targets, function(a, b) return a.distance < b.distance end)
+
+	-- Player tính riêng nên không bị cắt khỏi danh sách
+	local takePlayer = (hrp.Position - entityPos).Magnitude <= PLAYER_RADIUS
+		and math.random() <= PLAYER_CHANCE
+	local maxPull = math.min(#targets, math.random(15, 20))
+
+	-- XÍCH
+	local templates = {}
+	for _, name in ipairs({"ChainStart1", "ChainStart2"}) do
+		local origin = entity:FindFirstChild(name, true)
+		local beam = origin and origin:FindFirstChild("SingularityChain")
+		if beam then table.insert(templates, {origin = origin, beam = beam}) end
 	end
 
-	while true do
-		local done = true
+	local beams, attachments, trash = {}, {}, {}
+	local pending = 0
 
-		for _, thread in ipairs(chainTasks) do
-			if coroutine.status(thread) ~= "dead" then
-				done = false
-				break
-			end
-		end
-
-		if done then
-			break
-		end
-
-		task.wait()
+	local function Attach(parent)
+		local att = Instance.new("Attachment")
+		att.Parent = parent
+		table.insert(attachments, att)
+		return att
 	end
 
-	if playerTarget and #templateChains > 0 then
-		task.wait(1)
+	local function ShootChain(template, beam, part, distance)
+		CS.gate()
+		local origin = template.origin:IsA("Attachment") and template.origin
+			or template.origin:FindFirstChildWhichIsA("Attachment")
+			or Attach(template.origin)
+		local targetAtt = Attach(part)
 
-		local targetPart = playerTarget.instance
-		if targetPart and targetPart.Parent then
-			playerChained = true
-			targetPart.Anchored = true
+		local head = Instance.new("Part")
+		head.Name = "ChainTween"
+		head.Size = Vector3.new(0.1, 0.1, 0.1)
+		head.Transparency = 1
+		head.Anchored = true
+		head.CanCollide = false
+		head.CanQuery = false
+		head.CanTouch = false
+		head.CFrame = origin.WorldCFrame
+		head.Parent = workspace
+		table.insert(trash, head)
 
-			local template = templateChains[1]
-			local originAtt = template.origin:IsA("Attachment") and template.origin or template.origin:FindFirstChildWhichIsA("Attachment")
+		beam.Attachment0 = origin
+		beam.Attachment1 = Attach(head)
+		beam.Enabled = true
 
-			if originAtt then
-				local targetAtt = Instance.new("Attachment")
-				targetAtt.Name = "SingularityChainTargetAtt"
-				targetAtt.Parent = targetPart
-				targetAtt.Position = Vector3.zero
-				table.insert(createdAttachments, targetAtt)
+		local tween = TweenService:Create(head,
+			TweenInfo.new(math.clamp(distance / 10000, 0.001, 0.01), Enum.EasingStyle.Linear),
+			{CFrame = targetAtt.WorldCFrame})
 
-				local fakePart = Instance.new("Part")
-				fakePart.Name = "ChainTween"
-				fakePart.Size = Vector3.new(0.1, 0.1, 0.1)
-				fakePart.Transparency = 1
-				fakePart.Anchored = true
-				fakePart.CanCollide = false
-				fakePart.CanQuery = false
-				fakePart.CanTouch = false
-				fakePart.CFrame = originAtt.WorldCFrame
-				fakePart.Parent = workspace
-				table.insert(instancesToDestroy, fakePart)
-
-				local fakeAtt = Instance.new("Attachment")
-				fakeAtt.Parent = fakePart
-				table.insert(createdAttachments, fakeAtt)
-
-				local beam = template.beam:Clone()
-				beam.Parent = template.origin
-				beam.Attachment0 = originAtt
-				beam.Attachment1 = fakeAtt
-				beam.Enabled = true
-				table.insert(createdBeams, beam)
-
-				local tween = TweenService:Create(
-					fakePart,
-					TweenInfo.new(
-						math.clamp(playerTarget.distance / 10000, 0.001, 0.01),
-						Enum.EasingStyle.Linear
-					),
-					{CFrame = targetAtt.WorldCFrame}
-				)
-				
-				spawnShake:ShakeOnce(
-			6,
-			2,
-			0.02,
-			0.5,
-			0,
-			0.25
-		)
-
-				tween:Play()
-				tween.Completed:Wait()
-
-				if beam.Parent and targetAtt.Parent then
-					beam.Attachment1 = targetAtt
-					playSound("Chained")
-				end
-
-				if fakePart.Parent then
-					fakePart:Destroy()
-				end
+		pending += 1
+		task.spawn(function()
+			tween:Play()
+			tween.Completed:Wait()
+			CS.gate()
+			if beam.Parent and targetAtt.Parent then
+				beam.Attachment1 = targetAtt
+				playSound("Chained")
 			end
-		end
-	end
-
-task.wait(0.4)
-
-local pulling = Instance.new("Sound") 
-pulling.Volume = 5
-pulling.SoundId = "rbxassetid://9117951132" 
-pulling.Parent = workspace 
-pulling.RollOffMaxDistance = 10000000
-pulling:Play()
-
-local rangeTween = TweenService:Create(
-	light,
-	TweenInfo.new(
-		1.5,
-		Enum.EasingStyle.Quint,
-		Enum.EasingDirection.In
-	),
-	{Range = 0}
-)
-
-rangeTween:Play()
-
-swallowed = true
-flashing = false
-
-Gui.Enabled = false
-Text.TextTransparency = 1
-Image.ImageTransparency = 1
-
-Image.Visible = false
-
-	-- Kéo tất cả mục tiêu về phía Entity
-	for i = 1, maxPull do
-			local target = targets[i]
-			if target.isPlayer then
-				local tween = TweenService:Create(
-					hrp,
-					TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
-					{CFrame = targetCFrame}
-				)
-				tween:Play()
-			else
-	local obj = target.instance
-
-	if obj:IsA("Model") then
-		local cf = Instance.new("CFrameValue")
-		cf.Value = obj:GetPivot()
-
-		local conn = cf:GetPropertyChangedSignal("Value"):Connect(function()
-			if obj.Parent then
-				obj:PivotTo(cf.Value)
-			end
+			head:Destroy()
+			pending -= 1
 		end)
+	end
 
-		local tween = TweenService:Create(
-			cf,
-			TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
-			{Value = targetCFrame}
-		)
+	local function CloneBeam(template)
+		local beam = template.beam:Clone()
+		beam.Parent = template.origin
+		table.insert(beams, beam)
+		return beam
+	end
 
-		tween:Play()
+	task.spawn(function()
+		for _ = 1, 2 do
+			light.Enabled = true
+			CS.wait(0.1)
+			light.Enabled = false
+			CS.wait(0.1)
+		end
+	end)
+
+	for i = 1, maxPull do
+		local model = targets[i].instance
+		local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+		if not part then continue end
+		table.insert(trash, model)
+		if #templates > 0 then
+			local template = templates[(i - 1) % #templates + 1]
+			local beam = i <= #templates and template.beam or CloneBeam(template)
+			ShootChain(template, beam, part, targets[i].distance)
+		end
+	end
+	while pending > 0 do CS.wait() end
+
+	local playerChained = false
+	if takePlayer and #templates > 0 then
+		CS.wait(1)
+		playerChained = true
+		hrp.Anchored = true
+		spawnShake:ShakeOnce(6, 2, 0.02, 0.5, 0, 0.25)
+		ShootChain(templates[1], CloneBeam(templates[1]), hrp, (hrp.Position - entityPos).Magnitude)
+		while pending > 0 do CS.wait() end
+	end
+
+	CS.wait(0.4)
+
+	-- KÉO
+	local pulling = Instance.new("Sound")
+	pulling.SoundId = "rbxassetid://9117951132"
+	pulling.Volume = 5
+	pulling.RollOffMaxDistance = 10000000
+	pulling.Parent = workspace
+	CS.track(pulling)
+	pulling.Ended:Connect(function() pulling:Destroy() end)
+	pulling:Play()
+
+	local pullInfo = TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+	local rangeTween = TweenService:Create(light,
+		TweenInfo.new(RANGE_TIME, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {Range = 0})
+	rangeTween:Play()
+
+	swallowed = true
+	Gui.Enabled = false
+	Image.Visible = false
+
+	if playerChained then
+		TweenService:Create(hrp, pullInfo, {CFrame = targetCFrame}):Play()
+	end
+
+	for i = 1, maxPull do
+		local model = targets[i].instance
+		local value = Instance.new("CFrameValue")
+		value.Value = model:GetPivot()
+		local conn = value.Changed:Connect(function(cf)
+			if model.Parent then model:PivotTo(cf) end
+		end)
+		local tween = TweenService:Create(value, pullInfo, {Value = targetCFrame})
 		tween.Completed:Once(function()
 			conn:Disconnect()
-			cf:Destroy()
+			value:Destroy()
 		end)
-	else
-		obj.Anchored = true
-		obj.CanCollide = false
-
-		TweenService:Create(
-			obj,
-			TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
-			{CFrame = targetCFrame}
-		):Play()
+		tween:Play()
 	end
-end
-		end
 
-	-- 5. CHỜ BAY VỀ TỚI MẶT ENTITY (1.2S) RỒI MỚI TRỪ MÁU
-task.wait(0.6)
+	CS.wait(0.6)
 
-rangeTween:Cancel()
+	if selectedWardrobe then selectedWardrobe:Destroy() end
+	rangeTween:Cancel()
+	if RESET_LIGHT then
+		light.Range = 20
+		light.Brightness = 2
+	end
+	CS.delay(0.5, function()
+		TweenService:Create(light, TweenInfo.new(3), {Brightness = 0}):Play()
+	end)
 
-
-task.delay(0.5,function()
-	TweenService:Create(
-		light,
-		TweenInfo.new(3),
-		{Brightness = 0}
-	):Play()
-end)
-
-for _, template in ipairs(templateChains) do
-	if template.beam then
+	for _, template in ipairs(templates) do
 		template.beam.Enabled = false
 		template.beam.Attachment1 = nil
 	end
-end
 
-task.spawn(function() 
-	task.wait(1.5)
-	blaSound:Play() 
-	end) 
+	if ALWAYS_BLA or playerChained then
+		CS.delay(1.5, function() blaSound:Play() end)
+	end
 
-if playerChained and hum then
-	hum.Health = math.max(0, hum.Health - 60)
-
-	for _, v in ipairs(entity:GetDescendants()) do
-		if v:IsA("Sound") and v.Name == "VictimScream" then
-			victimScream = v
-			break
+	local scream
+	if playerChained then
+		hum.Health = math.max(0, hum.Health - 60)
+		scream = s:FindFirstChild("VictimScream", true)
+		if scream then
+			scream.TimePosition = 0
+			scream:Play()
+		end
+		if hum.Health <= 0 then
+			pcall(function()
+				game.ReplicatedStorage.GameStats["Player_" .. player.Name].Total.DeathCause.Value = "Singularity"
+			end)
 		end
 	end
 
-	if victimScream then
-		victimScream.TimePosition = 0
-		victimScream:Play()
-	end
-	
-	
-
-	if hum.Health <= 0 then
-		game.ReplicatedStorage.GameStats['Player_' .. game.Players.LocalPlayer.Name].Total.DeathCause.Value = 'Singularity'
-	end
-end
-
-	-- Dọn dẹp xích và các Part/Model phụ
-	for _, beam in ipairs(createdBeams) do
-		if beam and beam.Parent then beam:Destroy() end
-	end
-	for _, att in ipairs(createdAttachments) do
-		if att and att.Parent then att:Destroy() end
-	end
-	for _, inst in ipairs(instancesToDestroy) do
-		if inst and inst.Parent then
-			inst:Destroy()
+	for _, list in ipairs({beams, attachments, trash}) do
+		for _, inst in ipairs(list) do
+			if inst.Parent then inst:Destroy() end
 		end
 	end
+	if playerChained then hrp.Anchored = false end
 
-	-- Mở lại di chuyển cho người chơi
-	if playerChained and hrp then
-		hrp.Anchored = false
-	end
-
-	local Lighting = game:GetService("Lighting")
-local TweenService = game:GetService("TweenService")
-
-local cc = Instance.new("ColorCorrectionEffect")
-cc.Name = "BlackWhiteFX"
-cc.Saturation = -1
-cc.Brightness = -0.1
-cc.Contrast = 0
-cc.Parent = Lighting
-
-task.spawn(function()
-	task.wait(2)
-
-	local tween = TweenService:Create(
-		cc,
-		TweenInfo.new(3.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{
-			Saturation = 0,
-			Brightness = 0,
-			Contrast = 0
-		}
-	)
-
-	tween:Play()
-
-	tween.Completed:Once(function()
-		cc:Destroy()
+	local cc = Instance.new("ColorCorrectionEffect")
+	cc.Name = "BlackWhiteFX"
+	cc.Saturation = -1
+	cc.Brightness = -0.1
+	cc.Parent = Lighting
+	CS.delay(2, function()
+		local tween = TweenService:Create(cc,
+			TweenInfo.new(3.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{Saturation = 0, Brightness = 0})
+		tween.Completed:Once(function() cc:Destroy() end)
+		tween:Play()
 	end)
-end)
 
-	local CameraShaker = require(game.ReplicatedStorage:WaitForChild("CameraShaker"))
-	local camera = workspace.CurrentCamera
-	local camShake = CameraShaker.new(Enum.RenderPriority.Camera.Value, function(shakeCf)
-		camera.CFrame = camera.CFrame * shakeCf
-	end)
-	camShake:Start()
-	camShake:ShakeOnce(20, 6.5, 0.1, 1, 0.1, 0.5)
+	NewShaker():ShakeOnce(20, 6.5, 0.1, 1, 0.1, 0.5)
 
 	playSound("bloood")
-	playSound("gore0")
-	playSound("gore1")
-	playSound("gore2")
-	playSound("gore3")
-
-	if entity:FindFirstChild("gore0", true) then entity.gore0.Volume = 3 end
-	if entity:FindFirstChild("gore1", true) then entity.gore1.Volume = 3 end
-	if entity:FindFirstChild("gore2", true) then entity.gore2.Volume = 3 end
-	if entity:FindFirstChild("gore3", true) then entity.gore3.Volume = 3 end
-
-	if entity:FindFirstChild("Blood", true) then
-		entity.Blood.Enabled = true
-		task.wait(2)
-		entity.Blood.Enabled = false
+	for i = 0, 3 do
+		local gore = s:FindFirstChild("gore" .. i, true)
+		if gore then gore.Volume = 3 end
+		playSound("gore" .. i)
 	end
-end
 
-local RunService = game:GetService("RunService")
+	local blood = s:FindFirstChild("Blood", true)
+	if blood then
+		blood.Enabled = true
+		CS.wait(2)
+		blood.Enabled = false
+	end
 
-local face = s:FindFirstChild("Face11", true)
-
-if face and face:IsA("ParticleEmitter") then
-	local duration = 1
-	local start = tick()
-
-	while true do
-		local alpha = math.clamp((tick() - start) / duration, 0, 1)
-
-		face.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, alpha),
-			NumberSequenceKeypoint.new(1, alpha)
-		})
-
-		if alpha >= 1 then
-			break
+	local face = s:FindFirstChild("Face11", true)
+	if face and face:IsA("ParticleEmitter") then
+		local start = CS.clock()
+		local alpha = 0
+		while alpha < 1 do
+			CS.step()
+			alpha = math.clamp(CS.clock() - start, 0, 1)
+			face.Transparency = NumberSequence.new(alpha)
 		end
+	end
 
-		RunService.Heartbeat:Wait()
+	while scream and scream.Parent and scream.IsPlaying do CS.wait() end
+
+	s:Destroy()
+	Gui:Destroy()
+end
+
+----------------------------------------------------------------
+-- SPAWN TẠI DOORNORMAL
+----------------------------------------------------------------
+spawnShake:ShakeOnce(15, 12, 0.05, 0.45, 0, 0.8)
+CS.wait(0.2)
+
+local doors = {}
+for _, v in ipairs(room:GetDescendants()) do
+	if v:IsA("Model") and v.Name == "DoorNormal" then
+		local hidden = v:FindFirstChild("Hidden")
+		if hidden and hidden:IsA("BasePart")
+			and (testmode or (v:GetAttribute("Singular") and not v:GetAttribute("Singulared"))) then
+			table.insert(doors, v)
+		end
 	end
 end
 
-if victimScream and victimScream.IsPlaying then
-	victimScream.Ended:Wait()
+if #doors == 0 then
+	s:Destroy()
+	return
 end
 
-s:Destroy()
-Gui:Destroy()
+local door = doors[math.random(1, #doors)]
+door:SetAttribute("Singulared", true)
+local hidden = door.Hidden
+local look = hidden.CFrame.LookVector
+local pos = hidden.Position + look * 4.7
+PlaceEntity(CFrame.new(pos.X, hidden.Position.Y, pos.Z) * CFrame.lookAt(Vector3.zero, look))
+
+RunEntity()
