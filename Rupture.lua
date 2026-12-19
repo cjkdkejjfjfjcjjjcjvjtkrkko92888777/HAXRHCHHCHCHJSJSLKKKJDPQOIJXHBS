@@ -26,8 +26,8 @@ end
 
 obj.Parent = workspace
 
-local link2 = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/FireForRupture.rbxm"
-local file2 = "Firredeee.rbxm"
+local link2 = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/rupturefinalfire2.rbxm"
+local file2 = "jcjdkkdkxjdjf"
 
 if not isfile(file2) then
 	writefile(file2, game:HttpGet(link2))
@@ -46,10 +46,32 @@ else
 	end
 end
 
+local link3 = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/RuptureFar.rbxm"
+local file3 = "ndjdjndjsjjdx"
+
+if not isfile(file3) then
+	writefile(file3, game:HttpGet(link3))
+end
+
+local objs3 = game:GetObjects(getcustomasset(file2))
+local obj3
+
+if #objs3 == 1 then
+	obj3 = objs3[1]
+else
+	obj3 = Instance.new("Folder")
+	obj3.Name = "RuptureFire"
+	for _, o in ipairs(objs3) do
+		o.Parent = obj3
+	end
+end
+
+obj3.Parent = workspace 
+
 local entity = Spawner:Create({
 	Entity = {
 		Name = "Rupture",
-		Asset = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/RuptureLol.rbxm",
+		Asset = "https://github.com/lynguyen26031993-design/-u/raw/refs/heads/main/NewRupture.rbxm",
 		HeightOffset = 3
 	},
 	Lights = {
@@ -102,12 +124,7 @@ local entity = Spawner:Create({
 
 entity:SetCallback("OnSpawned", function()
 	print("Entity has spawned")
-	entity.Model.Warning.Cabin.Playing = true
-	entity.Model.Warning.Low.Playing = true
-	entity.Model.Rupture.MoveLow.Playing = true
-	entity.Model.Rupture.MoveHigh.Playing = true
-	entity.Model.Rupture.Move.Playing = true
-	
+
 	
 end)
 
@@ -149,32 +166,39 @@ task.spawn(function()
 	
 		local fire = obj2:Clone()
 fire.Parent = workspace
-fire.CFrame = rupture.CFrame - Vector3.new(0,5.5,0)
-fire.Size = Vector3.new(5,5,5)
-game:GetService("Debris"):AddItem(fire, 10)
-task.spawn(function()
-	for _, v in ipairs(fire:GetDescendants()) do
+fire.CFrame = rupture.CFrame - Vector3.new(0,6.5,0)
+fire.Embers.Lifetime = NumberRange.new(1.5, 2)
+fire.Embers.Rate = 30
+fire.Fire.Lifetime = NumberRange.new(1, 1)
+fire.Fire.Rate = 30
+fire.Flare.Rate = 30
+fire.Flare.Lifetime = NumberRange.new(1.5, 1.5)
+fire.Smoke.Lifetime = NumberRange.new(1.5, 3)
+
+	task.spawn(function() 
+	task.wait(11)
+
+local TweenService = game:GetService("TweenService")
+local ti = TweenInfo.new(1, Enum.EasingStyle.Linear)
+
+local maxLifetime = 0
+
+for _, v in ipairs(fire:GetDescendants()) do
 	if v:IsA("ParticleEmitter") then
-	v.Enabled = true
-
-	local t = {}
-	for _, k in ipairs(v.Size.Keypoints) do
-		table.insert(t, NumberSequenceKeypoint.new(k.Time, k.Value * 1.5, k.Envelope * 1.5))
+		maxLifetime = math.max(maxLifetime, v.Lifetime.Max)
+		TweenService:Create(v, ti, { Rate = 0 }):Play()
+	elseif v:IsA("Sound") then
+		TweenService:Create(v, ti, { Volume = 0 }):Play()
+	elseif v:IsA("PointLight") then
+		TweenService:Create(v, ti, { Range = 0, Brightness = 0 }):Play()
 	end
-
-	v.Size = NumberSequence.new(t)
-
-			
-			elseif v:IsA("Sound") then
-	v.Volume = 10
-	v.TimePosition = math.random() * v.TimeLength
 end
-		
-	end
 
-end)
+-- let the fade finish, plus time for remaining particles to die out
+task.wait(math.max(1, maxLifetime + 1))
+fire:Destroy()
+end) 
 
-	
 		task.wait(0.02)
 	end
 end)
@@ -911,6 +935,7 @@ end)
 entity:SetCallback("OnDespawning", function()
     print("Entity is despawning")
     stillcrack = false
+    obj3:Destroy() 
 end)
 
 entity:SetCallback("OnDespawned", function()
