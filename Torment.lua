@@ -336,7 +336,7 @@ local CONFIG = {
 	ShowPath = true,          -- đường đứt đoạn đỏ
 	KillOnCatch = true,       -- false = chỉ in ra console
 
-	Loop = true,              -- tự spawn lại
+	Loop = false,              -- tự spawn lại
 	LoopDelay = {20, 40},
 }
 
