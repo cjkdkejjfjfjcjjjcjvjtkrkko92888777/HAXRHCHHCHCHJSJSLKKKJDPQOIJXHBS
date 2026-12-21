@@ -304,7 +304,7 @@ local CONFIG = {
 	Drag = 2.5,               -- lực cản khi trượt (sau hết gạch hoặc sau va chạm)
 	StopSpeed = 0.5,          -- chậm hơn mức này thì coi như tốc độ = 0
 	MaxSlideTime = 5,         -- giới hạn thời gian trượt (an toàn)
-	Kill = false,              -- true: bắt được thì người chơi chết, entity biến mất
+	Kill = true,              -- true: bắt được thì người chơi chết, entity biến mất
 	                          -- false: chế độ test, chạm không chết, entity không biến mất
 		UseAStar = true,
 	AStarFallback = true,        -- A* thất bại thì dùng PathfindingService
@@ -334,7 +334,7 @@ local CONFIG = {
 
 	SpawnDistance = {10, 20},
 	ShowPath = true,          -- đường đứt đoạn đỏ
-	KillOnCatch = false,       -- false = chỉ in ra console
+	KillOnCatch = true,       -- false = chỉ in ra console
 
 	Loop = true,              -- tự spawn lại
 	LoopDelay = {20, 40},
