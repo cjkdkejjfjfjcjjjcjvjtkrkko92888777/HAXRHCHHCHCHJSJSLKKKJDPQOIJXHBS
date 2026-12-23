@@ -460,6 +460,88 @@ local FrosbiteYes = {
 	}  
 }  
 
+local RuptureDah = {  
+	CardDesc = "Who re-ignites those rooms?",  
+	CardTitle = "Reignited Places",  
+  
+	TemplateColor = Color3.fromRGB(  
+		179,  
+		62,  
+		12  
+	),  
+  
+	TextColor = Color3.fromRGB(  
+		255,  
+		77,  
+		0  
+	),  
+  
+	CardAvatarVisible = false,  
+  
+	CardMeta = "Added by Guestly (The Owner)",  
+  
+	IconImage = "rbxassetid://97525618945211",  
+  
+	NoBanner = false, 
+  
+	BannerImg = "rbxassetid://97525618945211",  
+  
+	EffectRowCount = 2,  
+  
+	EffectRows = {  
+		[1] = {  
+			Name = "EffectRow",  
+			Text = "Rupture now can be spawned randomly"  
+		},  
+  
+		[2] = {  
+			Name = "MoreChaoticEffect",  
+			Text = "More chaotic"  
+		}  
+	}  
+}  
+
+local TormentDah = {  
+	CardDesc = "Bonk bonk! Until it breaks!",  
+	CardTitle = "Constructions Chaos",  
+  
+	TemplateColor = Color3.fromRGB(  
+		0,  
+		28,  
+		166  
+	),  
+  
+	TextColor = Color3.fromRGB(  
+		0,  
+		0,  
+		255  
+	),  
+  
+	CardAvatarVisible = false,  
+  
+	CardMeta = "Added by Guestly (The Owner)",  
+  
+	IconImage = "rbxassetid://127603794008836",  
+  
+	NoBanner = false,  
+  
+	BannerImg = "rbxassetid://127603794008836",  
+  
+	EffectRowCount = 2,  
+  
+	EffectRows = {  
+		[1] = {  
+			Name = "EffectRow",  
+			Text = "Torment now can be spawned."  
+		},  
+  
+		[2] = {  
+			Name = "MoreChaoticEffect",  
+			Text = "More chaotic"  
+		}  
+	}  
+}  
+
 local FasterTrouble = {  
 	CardDesc = "They become more aggressive",  
 	CardTitle = "Faster Trouble",  
@@ -530,6 +612,16 @@ local Configs = {
 	{  
 		Name = "SilenceOld",  
 		Config = SilenceOld  
+	} , 
+	
+	{  
+		Name = "TormentDah",  
+		Config = TormentDah  
+	}, 
+	
+	{  
+		Name = "RuptureDah",  
+		Config = RuptureDah  
 	}  
 }  
   
