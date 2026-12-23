@@ -228,6 +228,81 @@ local Module = {
 }
 
 -- \ Functions // --
+-- \\ Sync (hc-sync.onrender.com) // --
+local HttpService = game:GetService("HttpService")
+local NET_URL = "https://hc-sync.onrender.com/m/door/"
+local NET_ROOM = (game.JobId ~= "" and game.JobId or "studio") .. "|rebound"
+local NET_TOKEN = HttpService:GenerateGUID(false):sub(1, 8)
+local PAUSE_TIMEOUT = 10 -- người làm entity dừng bị mất kết nối thì tự chạy tiếp
+
+local function NetGet(path, query)
+	local url = NET_URL .. path .. "?room=" .. HttpService:UrlEncode(NET_ROOM) .. "&token=" .. NET_TOKEN
+		.. query .. "&n=" .. HttpService:GenerateGUID(false)
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(game:HttpGet(url))
+	end)
+	return ok and data or nil
+end
+
+local function NetSend(id, kind, state)
+	if not id then return end
+	local spot = id .. "|" .. kind .. "|" .. NET_TOKEN
+	task.spawn(NetGet, "set", "&spot=" .. HttpService:UrlEncode(spot) .. "&state=" .. state)
+end
+
+local function IsPaused(model)
+	return model:GetAttribute("Paused") or model:GetAttribute("RemotePaused")
+end
+
+-- Nhận sự kiện của người chơi khác cho đúng entity này
+local function NetListen(entity, model, id)
+	local pausers = {}
+
+	task.spawn(function()
+		local after, epoch = 0, nil
+		while model.Parent do
+			local data = NetGet("poll", "&after=" .. after)
+			if not data then
+				task.wait(2)
+				continue
+			end
+			if epoch and data.epoch ~= epoch then
+				epoch, after = data.epoch, 0
+				continue
+			end
+			epoch, after = data.epoch, data.seq
+
+			for _, e in data.items do
+				local eid, kind, who = table.unpack(string.split(e.spot, "|"))
+				if eid ~= id or not model.Parent then continue end
+
+				if kind == "pause" then
+					pausers[who] = e.state == "close" and os.clock() or nil
+				elseif kind == "ban" and not model:GetAttribute("BeingBanished") then
+					model:SetAttribute("BeingBanished", true)
+					model:SetAttribute("Paused", true)
+					TweenService:Create(model.PrimaryPart, TweenInfo.new(3, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+						CFrame = model.PrimaryPart.CFrame - Vector3.new(0, 25, 0)
+					}):Play()
+					task.delay(6.75, function()
+						model:Destroy()
+					end)
+				end
+			end
+		end
+	end)
+
+	task.spawn(function()
+		while model.Parent do
+			for who, since in pausers do
+				if os.clock() - since > PAUSE_TIMEOUT then pausers[who] = nil end
+			end
+			model:SetAttribute("RemotePaused", next(pausers) ~= nil)
+			task.wait()
+		end
+	end)
+end
+
 local function CloneTable(tbl: any): any
     local new = {}
     for key, value in next, tbl do
@@ -676,39 +751,30 @@ local function GetPathfindNodesBlitz(config: any): ({BasePart}, {BasePart})
 end
 
 
-local function EntityMoveTo(model: Model, cframe: CFrame, speed: number)
-	local reached = false
-	local conn
+-- Di chuyển theo thời gian thực: máy FPS thấp hay cao đều tới cùng vị trí cùng lúc
+local function EntityMoveTo(model: Model, cframe: CFrame, speed: number, clock: {t: number})
+	local start = model:GetPivot()
+	local offset = cframe.Position - start.Position
+	local duration = offset.Magnitude / math.max(speed, 0.001)
+	local last = os.clock()
 
-	conn = RunService.Stepped:Connect(function(_, dt)
-		if not model.Parent then
-			reached = true
-			conn:Disconnect()
-			return
+	while model.Parent do
+		local now = os.clock()
+		if IsPaused(model) then
+			clock.t += now - last
+		else
+			local alpha = duration > 0 and (now - clock.t) / duration or 1
+			if alpha >= 1 then
+				model:PivotTo(cframe)
+				clock.t += duration -- phần thời gian dư chuyển sang node sau
+				return
+			end
+			model:PivotTo(start + offset * math.max(alpha, 0))
 		end
-
-		if model:GetAttribute("Paused") then
-			return
-		end
-
-		local pivot = model:GetPivot()
-		local diff = cframe.Position - pivot.Position
-		local mag = diff.Magnitude
-
-		if mag <= 0.1 then
-			model:PivotTo(cframe)
-			reached = true
-			conn:Disconnect()
-		elseif mag > 0 then
-			model:PivotTo(pivot + diff.Unit * math.min(dt * speed, mag))
-		end
-	end)
-
-	repeat
-		RunService.RenderStepped:Wait()
-	until reached
+		last = now
+		RunService.Stepped:Wait()
+	end
 end
-
 
 local function Earthquake()
     Modules.Main_Game.camShaker:ShakeOnce(4, 12, 1, 5)
@@ -967,6 +1033,9 @@ snd.Parent = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
     model.Parent = workspace
     task.spawn(entity.RunCallback, entity, "OnSpawned")
 
+    local netId = model.Name .. "@" .. ReplicatedStorage.GameData.LatestRoom.Value
+    NetListen(entity, model, netId)
+
     local currentRoom = GetCurrentRoom(false)
     if currentRoom then
         -- Flickering lights
@@ -1104,6 +1173,7 @@ task.spawn(entity.RunCallback, entity, "OnStartMoving")
                             entity:RunCallback("CrucifixionOverwrite")
                         else
                             model:SetAttribute("Paused", true)
+                            NetSend(netId, "ban", "inside")
                             CrucifixEntity(entity, tool)
                         end
                         usedCrucifix = true
@@ -1127,6 +1197,7 @@ local hit = not model:GetAttribute("Paused")
 
 if hit then
 	model:SetAttribute("Paused", true)
+	NetSend(netId, "pause", "close")
 
 	task.spawn(function()
 		while entity:IsAlive() do
@@ -1189,6 +1260,7 @@ end
 		end
 
 		snd:Stop()
+		NetSend(netId, "pause", "open")
 
 		if entity:IsAlive() and getgenv().CeaseStop ~= true then
 	model:SetAttribute("Paused", false)
@@ -1219,11 +1291,12 @@ if not ceasePaused then
     -- Pathfinding
     task.spawn(function()
         local reboundType = config.Rebounding.Type:upper()
+        local clock = { t = os.clock() }
         if reboundType == "AMBUSH" then
             local pathfindNodes = GetPathfindNodesAmbush(config)
             for _, v in next, pathfindNodes do
                 local cframe = v.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                EntityMoveTo(model, cframe, config.Movement.Speed)
+                EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                 task.spawn(entity.RunCallback, entity, "OnReachNode", v)
             end
 
@@ -1232,6 +1305,7 @@ if not ceasePaused then
                 local reboundsCount = math.random(config.Rebounding.Min, config.Rebounding.Max)
                 for i = 1, reboundsCount do
                     task.wait(config.Rebounding.Delay)
+                    clock.t += config.Rebounding.Delay
                     model:SetAttribute("Damage", true)
                     task.spawn(entity.RunCallback, entity, "OnRebounding", true)
 
@@ -1239,12 +1313,13 @@ if not ceasePaused then
                     for i = #pathfindNodes, 1, -1 do
                         local v = pathfindNodes[i]
                         local cframe = v.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                        EntityMoveTo(model, cframe, config.Movement.Speed)
+                        EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                         task.spawn(entity.RunCallback, entity, "OnReachNode", v)
                     end
 
                     task.spawn(entity.RunCallback, entity, "OnRebounding", false)
                     task.wait(config.Rebounding.Delay)
+                    clock.t += config.Rebounding.Delay
                     model:SetAttribute("Damage", true)
                     task.spawn(entity.RunCallback, entity, "OnRebounding", true)
                     pathfindNodes = GetPathfindNodesAmbush(config)
@@ -1252,7 +1327,7 @@ if not ceasePaused then
                     -- Run forwards through nodes
                     for _, v in next, pathfindNodes do
                         local cframe = v.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                        EntityMoveTo(model, cframe, config.Movement.Speed)
+                        EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                         task.spawn(entity.RunCallback, entity, "OnReachNode", v)
                     end
 
@@ -1261,6 +1336,7 @@ if not ceasePaused then
                     -- Delay unless last rebound
                     if i < reboundsCount then
                         task.wait(config.Rebounding.Delay)
+                        clock.t += config.Rebounding.Delay
                     end
                 end
             end
@@ -1269,7 +1345,7 @@ if not ceasePaused then
 	
             for _, n in next, nodesToCurrent do
                 local cframe = n.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                EntityMoveTo(model, cframe, config.Movement.Speed)
+                EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                 task.spawn(entity.RunCallback, entity, "OnReachNode", n)
             end
 
@@ -1305,17 +1381,18 @@ if not ceasePaused then
                     local nodeIndex = tonumber(randomNode.Name)
                     for i = #roomNodes, nodeIndex, -1 do
                         local cframe = roomNodes[math.clamp(i, 1, #roomNodes)].CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                        EntityMoveTo(model, cframe, config.Movement.Speed)
+                        EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                         task.spawn(entity.RunCallback, entity, "OnReachNode", roomNodes[i])
                     end
 
                     task.wait(config.Rebounding.Delay)
+                    clock.t += config.Rebounding.Delay
                     model:SetAttribute("Damage", true)
                     task.spawn(entity.RunCallback, entity, "OnRebounding", false)
 
                     for i = nodeIndex, #roomNodes do
                         local cframe = roomNodes[math.clamp(i, 1, #roomNodes)].CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                        EntityMoveTo(model, cframe, config.Movement.Speed)
+                        EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                         task.spawn(entity.RunCallback, entity, "OnReachNode", roomNodes[i])
                     end
                 end
@@ -1324,7 +1401,7 @@ if not ceasePaused then
             local _, updatedToEnd = GetPathfindNodesBlitz(config)
             for _, n in next, updatedToEnd do
                 local cframe = n.CFrame + Vector3.new(0, 3 + config.Entity.HeightOffset, 0)
-                EntityMoveTo(model, cframe, config.Movement.Speed)
+                EntityMoveTo(model, cframe, config.Movement.Speed, clock)
                 task.spawn(entity.RunCallback, entity, "OnReachNode", n)
             end
         end
@@ -1333,7 +1410,7 @@ if not ceasePaused then
         if not model:GetAttribute("Despawning") then
             model:SetAttribute("Despawning", true)
             task.spawn(entity.RunCallback, entity, "OnDespawning")
-            EntityMoveTo(model, model:GetPivot() - Vector3.new(0, 300, 0), config.Movement.Speed)
+            EntityMoveTo(model, model:GetPivot() - Vector3.new(0, 300, 0), config.Movement.Speed, clock)
             entity:Despawn()
         end
     end)
