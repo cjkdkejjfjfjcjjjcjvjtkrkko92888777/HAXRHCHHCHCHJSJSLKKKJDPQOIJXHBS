@@ -10,6 +10,67 @@ local MaxLookAngle = 25
 
 local plr = Players.LocalPlayer
 
+---------------------------------------------------------------- ĐỒNG BỘ CHỖ TRỐN
+local HttpService = game:GetService("HttpService")
+local SYNC_URL = "https://hc-sync.onrender.com/m/hide/"
+local TOKEN = HttpService:GenerateGUID(false)
+local ROOM = game.JobId ~= "" and game.JobId or "studio"
+
+-- Mọi client phải tính ra cùng một mã cho cùng một cái cửa sổ
+local function SpotKey(window)
+	local pos = window.PrimaryPart and window.PrimaryPart.Position or window:GetPivot().Position
+	return string.format("w_%d_%d_%d",
+		math.floor(pos.X + 0.5), math.floor(pos.Y + 0.5), math.floor(pos.Z + 0.5))
+end
+
+-- true = được giữ chỗ, false = có người khác, nil = server không phản hồi
+local function Request(action, spot)
+	local url = SYNC_URL .. action
+		.. "?room=" .. HttpService:UrlEncode(ROOM)
+		.. "&spot=" .. HttpService:UrlEncode(spot)
+		.. "&token=" .. HttpService:UrlEncode(TOKEN)
+		.. "&n=" .. tostring(os.clock())
+
+	local done, result = false, nil
+	task.spawn(function()
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(game:HttpGet(url))
+		end)
+		if ok and type(data) == "table" then
+			result = data.ok
+		end
+		done = true
+	end)
+
+	local start = os.clock()
+	while not done and os.clock() - start < 4 do
+		task.wait()
+	end
+	return result
+end
+
+local function ShowOccupied()
+	pcall(function()
+		require(plr.PlayerGui.MainUI.Initiator.Main_Game).caption("Somebody is already hiding in here!", true)
+	end)
+end
+
+-- Giữ chỗ cho tới khi ngừng trốn (ra ngoài, chết, respawn, cửa sổ bị xoá)
+local function HoldSpot(window, prompt, spot, char, hum)
+	task.spawn(function()
+		local last = os.clock()
+		while window.Parent and plr.Character == char and hum.Health > 0
+			and prompt:GetAttribute("Playing") do
+			if os.clock() - last >= 2 then
+				last = os.clock()
+				task.spawn(Request, "claim", spot)
+			end
+			task.wait(0.2)
+		end
+		Request("release", spot)
+	end)
+end
+
 local function setup(window)
 	if window:FindFirstChild("HidePrompt") then
 		return
@@ -32,6 +93,7 @@ local function setup(window)
 	prompt.Triggered:Connect(function(player)
 		local char = player.Character
 		if not char or player ~= plr then return end
+		if char:GetAttribute("Hiding") then return end
 		
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -42,6 +104,26 @@ local function setup(window)
 		if prompt:GetAttribute("Playing") then return end
 		prompt:SetAttribute("Playing", true)
 		prompt.Enabled = false
+
+		-- Hỏi server trước khi cho trốn
+		local spot = SpotKey(window)
+		local result = Request("claim", spot)
+
+		if result == false then
+			prompt:SetAttribute("Playing", nil)
+			prompt.Enabled = true
+			ShowOccupied()
+			return
+		end
+
+		if plr.Character ~= char or hum.Health <= 0 or char:GetAttribute("Hiding") then
+			prompt:SetAttribute("Playing", nil)
+			prompt.Enabled = true
+			task.spawn(Request, "release", spot)
+			return
+		end
+
+		HoldSpot(window, prompt, spot, char, hum)
 
 		local cam = workspace.CurrentCamera
 		local cf = window:GetBoundingBox()
