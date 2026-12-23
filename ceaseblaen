@@ -669,6 +669,117 @@ local function Earthquake()
     end
 end
 
+-- \\ Sync // --
+
+local SPEED_FAR, SPEED_NEAR = 90, 35
+local SYNC_URL = "https://hc-sync.onrender.com/m/cease"
+local HttpService = game:GetService("HttpService")
+
+local function SyncGet(path)
+	local ok, result = pcall(function()
+		return HttpService:JSONDecode(game:HttpGet(SYNC_URL .. path))
+	end)
+	if ok then return result end
+	warn("[Cease sync] " .. tostring(result))
+	return nil
+end
+
+-- số phòng mà entity đang ở (ở cửa nối thì lấy phòng phía trước theo hướng bay)
+local function EntityRoomNumber(pos, reversed)
+	local found
+	for _, room in ipairs(CurrentRooms:GetChildren()) do
+		local n = tonumber(room.Name)
+		if n and InRoom(room, pos) then
+			if not found or (reversed and n < found) or (not reversed and n > found) then
+				found = n
+			end
+		end
+	end
+	return found
+end
+
+local function StartSync(entity)
+	local model = entity.Model
+	local config = entity.Config
+	local reversed = config.Movement.Reversed
+	local state = { slowed = false, checked = false, charged = false }
+	local room = "?room=" .. game.JobId
+
+	local function hasReached(target)
+		local n = EntityRoomNumber(model:GetPivot().Position, reversed)
+		if not n then return false end
+		if reversed then return n <= target end
+		return n >= target
+	end
+
+	local function slowDown()
+		state.slowed = true
+		config.Movement.Speed = SPEED_NEAR
+		model:SetAttribute("MoveSpeed", SPEED_NEAR)
+	end
+
+	function state.send(kind, num)
+		task.spawn(function()
+			while state.id == nil do task.wait(0.1) end
+			if state.id then
+				SyncGet("/send" .. room .. "&id=" .. state.id .. "&type=" .. kind
+					.. "&num=" .. tostring(num) .. "&user=" .. LocalPlayer.Name)
+			end
+		end)
+	end
+
+	-- nhận sự kiện của player khác: đợi entity trên máy mình tới đúng phòng đó rồi mới áp dụng
+	local function apply(event)
+		while entity:IsAlive() and not hasReached(event.num) do task.wait() end
+		if not entity:IsAlive() or model:GetAttribute("BeingBanished") then return end
+
+		local info = { Remote = true, Player = event.user, Room = event.num }
+		if event.type == "slow" then
+			slowDown()
+		elseif event.type == "checking" and not state.checked then
+			state.checked = true
+			model:SetAttribute("Paused", true)
+			task.spawn(entity.RunCallback, entity, "OnChecking", info)
+		elseif event.type == "charging" and not state.charged then
+			state.charged = true
+			task.spawn(entity.RunCallback, entity, "OnCharging", info)
+		end
+	end
+
+	task.spawn(function()
+		local joined = SyncGet("/join" .. room)
+		state.seed = joined and joined.seed
+		state.id = joined and joined.id or false
+		if not state.id then return end
+
+		local after = 0
+		while entity:IsAlive() do
+			local list = SyncGet("/poll" .. room .. "&id=" .. state.id .. "&after=" .. after)
+			for _, event in ipairs(list or {}) do
+				after = math.max(after, event.n)
+				if event.user ~= LocalPlayer.Name then
+					task.spawn(apply, event)
+				end
+			end
+			task.wait(0.4)
+		end
+	end)
+
+	-- entity tới phòng mình đang đứng -> giảm tốc và báo cho người khác
+	task.spawn(function()
+		while entity:IsAlive() and not state.slowed do
+			local myRoom = GetCurrentRoom(false)
+			if myRoom and InRoom(myRoom, model:GetPivot().Position) then
+				slowDown()
+				state.send("slow", tonumber(myRoom.Name))
+			end
+			task.wait()
+		end
+	end)
+
+	return state
+end
+
 -- \\ Setup // --
 
 for name, value in next, CONST.ATTR.PLAYER do
@@ -826,8 +937,8 @@ local config = entity.Config
 local debug = entity.Debug
 local resumeFromRoomStart = false
 
-config.Movement.Speed *= 3
-model:SetAttribute("MoveSpeed", config.Movement.Speed)
+config.Movement.Speed = SPEED_FAR
+model:SetAttribute("MoveSpeed", SPEED_FAR)
 
     model:SetAttribute("Running", true)
     self.ActiveEntities[#self.ActiveEntities + 1] = entity
@@ -851,47 +962,7 @@ model:SetAttribute("MoveSpeed", config.Movement.Speed)
     task.spawn(entity.RunCallback, entity, "OnSpawned")
 
 
-task.spawn(function()
-	local checked = {}
-	local roomNow
-
-	while entity:IsAlive() do
-		local pos = model:GetPivot().Position
-		local room
-
-		for _, v in ipairs(CurrentRooms:GetChildren()) do
-			if not checked[v] and InRoom(v, pos) then
-				room = v
-				break
-			end
-		end
-
-		if room and room ~= roomNow then
-			roomNow = room
-
-			while entity:IsAlive() and room.Parent do
-				if not InRoom(room, model:GetPivot().Position) then
-					checked[room] = true
-					break
-				end
-
-				if RootPart and RootPart.Parent
-					and InRoom(room, RootPart.Position) then
-					config.Movement.Speed = 57
-model:SetAttribute("MoveSpeed", 57)
-					checked[room] = true
-					break
-				end
-
-				task.wait()
-			end
-
-			roomNow = nil
-		end
-
-		task.wait()
-	end
-end)
+local sync = StartSync(entity)
 
 
     -- Tạo Hitbox Parts (OnChargingHitbox & OnCheckingHitbox) gắn vào model
@@ -926,9 +997,11 @@ end)
     local triggeredChecking = false
 
     chargingHitbox.Touched:Connect(function(hit)
-        if triggeredCharging then return end
+        if triggeredCharging or sync.charged then return end
         if hit.Parent == Character and not model:GetAttribute("Paused") and not model:GetAttribute("BeingBanished") then
             triggeredCharging = true
+            sync.charged = true
+            sync.send("charging", EntityRoomNumber(model:GetPivot().Position, config.Movement.Reversed) or LocalPlayer:GetAttribute("CurrentRoom"))
             task.spawn(function()
                 entity:RunCallback("OnCharging")
             end)
@@ -936,10 +1009,14 @@ end)
     end)
 
     checkingHitbox.Touched:Connect(function(hit)
-        if triggeredChecking then return end
+        if triggeredChecking or sync.checked then return end
         if hit.Parent == Character and not model:GetAttribute("Paused") and not model:GetAttribute("BeingBanished") then
             triggeredChecking = true
-            if math.random(1, 100) <= 30 then
+            -- cùng seed => mọi máy ra cùng kết quả 30%
+            local roll = sync.seed and Random.new(sync.seed):NextInteger(1, 100) or math.random(1, 100)
+            if roll <= 30 then
+                sync.checked = true
+                sync.send("checking", EntityRoomNumber(model:GetPivot().Position, config.Movement.Reversed) or LocalPlayer:GetAttribute("CurrentRoom"))
                 model:SetAttribute("Paused", true)
                 task.spawn(function()
                     entity:RunCallback("OnChecking")
