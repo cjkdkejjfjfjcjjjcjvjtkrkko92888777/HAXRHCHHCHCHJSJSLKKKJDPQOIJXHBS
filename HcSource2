@@ -41,22 +41,38 @@ end
 -- ======================================================================
 local SOURCES, CHUNKS, LOADING = {}, {}, {}
 
-local function fetch(url)
-	while LOADING[url] do task.wait() end -- đang tải ở luồng khác thì chờ
-	if SOURCES[url] then return SOURCES[url] end
+local MODULE_URL = "https://hc-sync.onrender.com/m"
+local bundleDone = false
 
-	LOADING[url] = true
-	local ok, result = pcall(function()
-		return game:HttpGet(url)
+-- tải 1 lần toàn bộ module từ server
+task.spawn(function()
+	local ok, err = pcall(function()
+		local data = game:GetService("HttpService"):JSONDecode(game:HttpGet(MODULE_URL .. "/bundle"))
+		for name, source in pairs(data) do
+			SOURCES[name] = source
+		end
 	end)
-	LOADING[url] = nil
+	if not ok then warn("[HC] Không tải được bundle: " .. tostring(err)) end
+	bundleDone = true
+end)
+
+local function fetch(name)
+	while not bundleDone or LOADING[name] do task.wait() end
+	if SOURCES[name] then return SOURCES[name] end
+
+	-- bundle lỗi hoặc thiếu thì tải riêng module đó
+	LOADING[name] = true
+	local ok, result = pcall(function()
+		return game:HttpGet(MODULE_URL .. "/get/" .. name)
+	end)
+	LOADING[name] = nil
 
 	if ok and result and result ~= "" then
-		SOURCES[url] = result
+		SOURCES[name] = result
 	else
-		warn("[HC] Không tải được: " .. url .. " | " .. tostring(result))
+		warn("[HC] Không tải được module: " .. name)
 	end
-	return SOURCES[url]
+	return SOURCES[name]
 end
 
 local function compile(url, patch)
@@ -177,7 +193,6 @@ end)
 -- TORMENT / RUPTURE: bật bằng getgenv().TormentDah / getgenv().RuptureDah
 -- chờ Min-Max giây -> gọi module -> cooldown 30s -> lặp lại
 -- ======================================================================
-local DAH_BASE = "https://raw.githubusercontent.com/cjkdkejjfjfjcjjjcjvjtkrkko92888777/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/"
 
 local function patchTorment(source)
     -- mỗi lần bấm nút chỉ spawn 1 lần, không tự lặp
@@ -209,8 +224,8 @@ function findSpawnOriginal()]]
 end
 
 local DahEntities = {
-	{ Seen = 0, Flag = "TormentDah", Min = 250, Max = 300, Url = DAH_BASE .. "Torment.lua", Patch = patchTorment },
-	{ Seen = 0, Flag = "RuptureDah", Min = 130, Max = 230, Url = DAH_BASE .. "Rupture.lua" },
+	{ Seen = 0, Flag = "TormentDah", Min = 250, Max = 300, Url = "Torment", Patch = patchTorment },
+	{ Seen = 0, Flag = "RuptureDah", Min = 130, Max = 230, Url = "Rupture" },
 }
 
 -- đợi t giây; multi / FrostbiteHere bật thì đếm lại mức Max. Trả về false nếu cờ bị tắt
@@ -243,36 +258,6 @@ for _, entity in ipairs(DahEntities) do
 	end)
 end
 
--- Tải sẵn song song tất cả module (chạy nền, không chặn script)
-for _, url in ipairs({
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/ModifierSystem.lua",
-	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/RipperHidingSubroom",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Table",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Window",
-	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/MovingPrompt",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Light-Model-Changer",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/SprintBar",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Interacting-System",
-	"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/RushAmbush",
-	"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Eyes",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Shocker",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Limbo",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/DeerGod",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease",
-	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/silentrushlikea60hcfansaid",
-	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Surge.lua",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Ripper",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilencePick",
-	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Rebound",
-	"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/PrimeRipper",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet",
-	"https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Frostbite",
-	DAH_BASE .. "Torment.lua",
-	DAH_BASE .. "Rupture.lua",
-}) do
-	task.spawn(fetch, url)
-end
 
 -- ======================================================================
 -- SYNC QUA WEB (giống hcv5): web điều khiển lịch spawn theo JobId
@@ -296,15 +281,15 @@ local function runner(url, patch)
 end
 
 local webActions = {
-	rupture = runner(DAH_BASE .. "Rupture.lua"),
-	torment = runner(DAH_BASE .. "Torment.lua", patchTorment),
-	shocker = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Shocker"),
-	deergod = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/DeerGod"),
-	ripper = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Ripper"),
-	silence = runner("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilencePick"),
-	rebound = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Rebound"),
-	cease = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease"),
-	frostbite = runner("https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Frostbite"),
+	rupture = runner("Rupture"),
+	torment = runner("Torment", patchTorment),
+	shocker = runner("Shocker"),
+	deergod = runner("DeerGod"),
+	ripper = runner("Ripper"),
+	silence = runner("SilencePick"),
+	rebound = runner("Rebound"),
+	cease = runner("Cease"),
+	frostbite = runner("Frostbite"),
 }
 
 local waitDoorEntities = {
@@ -314,9 +299,9 @@ local waitDoorEntities = {
 -- timer của web nằm trên server nên máy này không reset được. Thay vào đó:
 -- bỏ lệnh khi đang multi / FrostbiteHere, và lệnh tự động chỉ nhận lại
 -- sau khi đã qua đủ 1 chu kỳ (giây) của entity đó
-local FULL_TIMER = {
-	shocker = 35, deergod = 300, ripper = 130, silence = 220, rebound = 185,
-	frostbite = 10, cease = 110, rupture = 230, torment = 300,
+local FULL_TIMER = { -- = max trong TIMING.v5 của server
+	shocker = 100, deergod = 385, ripper = 179, silence = 560, rebound = 300,
+	frostbite = 500,
 }
 
 local function isBlocked(event)
@@ -503,43 +488,43 @@ require(game.Players.LocalPlayer.PlayerGui.MainUI.Initiator.Main_Game).caption("
 end)
 
 task.spawn(function() 
-run("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/ModifierSystem.lua")
+run("ModifierSystem")
 end) 
 
 task.spawn(function() 
-run("https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/RipperHidingSubroom")
+run("RipperHidingSubroom")
 end) 
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Table")
+SafeLoadFileCached("Hidable-Table")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Window")
+SafeLoadFileCached("Hidable-Window")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/MovingPrompt")
+SafeLoadFileCached("MovingPrompt")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Light-Model-Changer")
+SafeLoadFileCached("Light-Model-Changer")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/SprintBar")
+SafeLoadFileCached("SprintBar")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Interacting-System")
+SafeLoadFileCached("Interacting-System")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/RushAmbush")
+SafeLoadFileCached("RushAmbush")
 end)
 
 task.spawn(function()
-SafeLoadFileCached("https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Eyes")
+SafeLoadFileCached("Eyes")
 end)
 
 local Workspace = game:GetService("Workspace")
@@ -1748,15 +1733,15 @@ local function GetSyncedRoll(saltString)
 end
 
 local TimeEntities = {
-{ Name = "Limbo",      Interval = 170, Chance = 55, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Limbo" },
-{ Name = "Cease",       Interval = 110, Chance = 70, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease" }, 
-{ Name = "RushSilent",       Interval = 70, Chance = 45, Url = "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/silentrushlikea60hcfansaid" }, 
-{ Name = "Surge",       Interval = 200, Chance = 45, Url = "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Surge.lua" }, 
+{ Name = "Limbo",      Interval = 170, Chance = 55, Url = "Limbo" },
+{ Name = "Cease",       Interval = 110, Chance = 70, Url = "Cease" }, 
+{ Name = "RushSilent",       Interval = 70, Chance = 45, Url = "silentrushlikea60hcfansaid" }, 
+{ Name = "Surge",       Interval = 200, Chance = 45, Url = "Surge" }, 
 }
 
 local RoomEntities = {
-{ Name = "Singularity-2",     Interval = 100, Chance = 55, Url = "https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2" },
-{ Name = "Prime Ripper",     Interval = 110, Chance = 50, Url = "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/PrimeRipper" },
+{ Name = "Singularity-2",     Interval = 100, Chance = 55, Url = "Singularity-2" },
+{ Name = "Prime Ripper",     Interval = 110, Chance = 50, Url = "PrimeRipper" },
 }
 
 for _, entity in ipairs(RoomEntities) do
@@ -1818,7 +1803,7 @@ local MultimonsterEntity = {
 	Name = "Multimonster",
 	Interval = 20,
 	Chance = 0.7,
-	Url = "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet"
+	Url = "multimonstet"
 }
 
 task.spawn(function()
