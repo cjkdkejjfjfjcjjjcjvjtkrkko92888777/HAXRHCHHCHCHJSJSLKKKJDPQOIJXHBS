@@ -41,9 +41,11 @@ local function SpotKey(prefix, part)
 		math.floor(p.X + 0.5), math.floor(p.Y + 0.5), math.floor(p.Z + 0.5))
 end
 
-local function Get(path)
+local SYNC_ROOT = "https://hc-sync.onrender.com/m/sync"
+
+local function Get(path, full)
 	local ok, data = pcall(function()
-		return HttpService:JSONDecode(game:HttpGet(SYNC_URL .. path
+		return HttpService:JSONDecode(game:HttpGet((full and path or SYNC_URL .. path)
 			.. "&room=" .. HttpService:UrlEncode(ROOM)
 			.. "&token=" .. TOKEN
 			.. "&n=" .. tostring(os.clock())))
@@ -97,6 +99,33 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- Một máy spawn Singularity trong tủ thì máy khác cũng load
+getgenv().HcS2 = getgenv().HcS2 or {}
+
+local function WatchSingularity(number)
+	task.spawn(function()
+		while LatestRoom.Value == number and not getgenv().HcS2[number] do
+			local data = Get(SYNC_ROOT .. "?key=s2spawn:" .. number .. "&peek=1", true)
+
+			if data and data.seed then
+				task.wait(2) -- máy này có thể đang tự spawn
+
+				if not getgenv().HcS2[number] then
+					getgenv().HcS2[number] = true
+					loadstring(game:HttpGet(
+						"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2"
+					))()
+				end
+			else
+				task.wait(data and 0.1 or 2)
+			end
+		end
+	end)
+end
+
+LatestRoom.Changed:Connect(WatchSingularity)
+WatchSingularity(LatestRoom.Value)
 
 local function SetupDoorNormal(obj)
 	if obj:GetAttribute("DoorNormalScanned") then
@@ -259,20 +288,27 @@ local function SetupDoorNormal(obj)
 			openPrompt.Enabled = true
 		end
 
+		-- Server cấp seed nên mọi client ra cùng một kết quả 7%
+		local function TrySingularity(peek)
+			local data = Get((SYNC_ROOT .. "?key=sg:" .. spot) .. (peek and "&peek=1" or ""), true)
+			local seed = data and data.seed
+
+			if seed and Random.new(seed):NextNumber() < 0.07 then
+				obj:SetAttribute("Singular", true)
+				loadstring(game:HttpGet(
+					"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Singularity-3"
+				))()
+			end
+		end
+
 		openPrompt.Triggered:Connect(function()
 			local openCF, openAngle = GetOpenCF()
 
 			if not hasTriggeredOnce then
 				hasTriggeredOnce = true
 
-				if openAngle == -90 and math.random() < 0.07 then
-					obj:SetAttribute("Singular", true)
-
-					task.spawn(function()
-						loadstring(game:HttpGet(
-							"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Singularity-3"
-						))()
-					end)
+				if openAngle == -90 then
+					task.spawn(TrySingularity, false)
 				end
 			end
 
@@ -298,6 +334,10 @@ local function SetupDoorNormal(obj)
 				end
 
 				OpenDoor(OpenCFFor(arg))
+
+				if arg == -90 then
+					task.spawn(TrySingularity, true)
+				end
 			elseif state == "close" and isOpen then
 				CloseDoor()
 			end
