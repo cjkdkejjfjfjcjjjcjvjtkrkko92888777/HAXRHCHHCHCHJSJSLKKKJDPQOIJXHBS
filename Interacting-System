@@ -26,6 +26,72 @@ local hasKeyHitbox = false
 local singularMode = math.random() <= 0.3
 local LatestRoom = game:GetService("ReplicatedStorage"):WaitForChild("GameData"):WaitForChild("LatestRoom")
 
+---------------------------------------------------------------- ĐỒNG BỘ CỬA
+local HttpService = game:GetService("HttpService")
+local SYNC_URL = "https://hc-sync.onrender.com/m/door/"
+local TOKEN = HttpService:GenerateGUID(false)
+local ROOM = game.JobId ~= "" and game.JobId or "studio"
+
+local states = {}   -- spot -> trạng thái mới nhất
+local handlers = {} -- spot -> hàm áp dụng lên cửa ở client này
+
+local function SpotKey(prefix, part)
+	local p = part.Position
+	return string.format("%s_%d_%d_%d", prefix,
+		math.floor(p.X + 0.5), math.floor(p.Y + 0.5), math.floor(p.Z + 0.5))
+end
+
+local function Get(path)
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(game:HttpGet(SYNC_URL .. path
+			.. "&room=" .. HttpService:UrlEncode(ROOM)
+			.. "&token=" .. TOKEN
+			.. "&n=" .. tostring(os.clock())))
+	end)
+	return ok and type(data) == "table" and data or nil
+end
+
+local function Send(spot, state, arg)
+	states[spot] = { state = state, arg = arg }
+	task.spawn(Get, "set?spot=" .. spot .. "&state=" .. state .. "&arg=" .. tostring(arg or 0))
+end
+
+-- Cửa load muộn vẫn nhận được trạng thái đã có
+local function Watch(spot, apply)
+	handlers[spot] = apply
+	local cur = states[spot]
+	if cur then
+		task.spawn(apply, cur.state, cur.arg)
+	end
+end
+
+task.spawn(function()
+	local epoch, after = nil, 0
+	while true do
+		local data = Get("poll?after=" .. after)
+		if data then
+			if epoch ~= data.epoch then
+				local restarted = epoch ~= nil
+				epoch = data.epoch
+				if restarted then
+					after = 0
+					data = nil
+				end
+			end
+			if data then
+				after = data.seq
+				for _, e in ipairs(data.items) do
+					states[e.spot] = { state = e.state, arg = e.arg }
+					if handlers[e.spot] then
+						task.spawn(handlers[e.spot], e.state, e.arg)
+					end
+				end
+			end
+		end
+		task.wait(1)
+	end
+end)
+
 local function SetupDoorNormal(obj)
 	if obj:GetAttribute("DoorNormalScanned") then
 		return
@@ -92,6 +158,16 @@ local function SetupDoorNormal(obj)
 		end
 
 		local oldCF = cloneDoor.CFrame
+		local spot = SpotKey("dn", cloneDoor)
+
+		local function OpenCFFor(openAngle)
+			if hinge and hinge:IsA("BasePart") then
+				local offset = hinge.CFrame:ToObjectSpace(oldCF)
+				return hinge.CFrame * CFrame.Angles(0, math.rad(openAngle), 0) * offset
+			end
+
+			return oldCF * CFrame.Angles(0, math.rad(openAngle), 0)
+		end
 
 		local function GetOpenCF()
 			local openAngle = 90
@@ -107,20 +183,7 @@ local function SetupDoorNormal(obj)
 				end
 			end
 
-			local cf
-
-			if hinge and hinge:IsA("BasePart") then
-				local offset = hinge.CFrame:ToObjectSpace(oldCF)
-
-				cf =
-					hinge.CFrame
-					* CFrame.Angles(0, math.rad(openAngle), 0)
-					* offset
-			else
-				cf = oldCF * CFrame.Angles(0, math.rad(openAngle), 0)
-			end
-
-			return cf, openAngle
+			return OpenCFFor(openAngle), openAngle
 		end
 
 		local openPrompt = Instance.new("ProximityPrompt")
@@ -137,6 +200,58 @@ local function SetupDoorNormal(obj)
 		closePrompt.Parent = cloneKnob
 
 		local hasTriggeredOnce = false
+
+		local isOpen = false
+		local version = 0
+
+		local function OpenDoor(openCF)
+			isOpen = true
+			version += 1
+
+			openPrompt.Enabled = false
+			closePrompt.Enabled = true
+
+			if hidden then
+				hidden.Parent = cloneModel
+			end
+
+			TweenService:Create(
+				cloneDoor,
+				TweenInfo.new(2, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out),
+				{CFrame = openCF}
+			):Play()
+		end
+
+		local function CloseDoor()
+			isOpen = false
+			version += 1
+			local mine = version
+
+			closePrompt.Enabled = false
+
+			if hitSound and hitSound:IsA("Sound") then
+				hitSound:Play()
+			end
+
+			local tween = TweenService:Create(
+				cloneDoor,
+				TweenInfo.new(2, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out),
+				{CFrame = oldCF}
+			)
+
+			tween:Play()
+			tween.Completed:Wait()
+
+			if mine ~= version then
+				return -- cửa vừa được mở lại
+			end
+
+			if hidden then
+				hidden.Parent = nil
+			end
+
+			openPrompt.Enabled = true
+		end
 
 		openPrompt.Triggered:Connect(function()
 			local openCF, openAngle = GetOpenCF()
@@ -155,53 +270,31 @@ local function SetupDoorNormal(obj)
 				end
 			end
 
-			openPrompt.Enabled = false
-			closePrompt.Enabled = true
-
 			if openSound and openSound:IsA("Sound") and not SpeedAutoPrompt then
 				openSound:Play()
 			end
 
-			if hidden then
-				hidden.Parent = cloneModel
-			end
-
-			TweenService:Create(
-				cloneDoor,
-				TweenInfo.new(
-					2,
-					Enum.EasingStyle.Exponential,
-					Enum.EasingDirection.Out
-				),
-				{CFrame = openCF}
-			):Play()
+			OpenDoor(openCF)
+			Send(spot, "open", openAngle)
 		end)
 
 		closePrompt.Triggered:Connect(function()
-			closePrompt.Enabled = false
+			Send(spot, "close")
+			CloseDoor()
+		end)
 
-			if hitSound and hitSound:IsA("Sound") then
-				hitSound:Play()
+		Watch(spot, function(state, arg)
+			if state == "open" and not isOpen then
+				hasTriggeredOnce = true
+
+				if openSound and openSound:IsA("Sound") then
+					openSound:Play()
+				end
+
+				OpenDoor(OpenCFFor(arg))
+			elseif state == "close" and isOpen then
+				CloseDoor()
 			end
-
-			local tween = TweenService:Create(
-				cloneDoor,
-				TweenInfo.new(
-					2,
-					Enum.EasingStyle.Exponential,
-					Enum.EasingDirection.Out
-				),
-				{CFrame = oldCF}
-			)
-
-			tween:Play()
-			tween.Completed:Wait()
-
-			if hidden then
-				hidden.Parent = nil
-			end
-
-			openPrompt.Enabled = true
 		end)
 
 		local busy = false
@@ -430,10 +523,64 @@ local function SetupLockedDoor(door)
 			end
 		end
 
-		task.spawn(function()
-			local customPrompt
-			local triggered = false
+		local customPrompt
+		local triggered = false
+		local closedCF = cloneDoor.CFrame
+		local spot = SpotKey("ld", cloneDoor)
 
+		local function OpenCFFor(angle)
+			if hinge and hinge:IsA("BasePart") then
+				local offset = hinge.CFrame:ToObjectSpace(closedCF)
+				return hinge.CFrame * CFrame.Angles(0, math.rad(angle), 0) * offset
+			end
+
+			return closedCF * CFrame.Angles(0, math.rad(angle), 0)
+		end
+
+		local function DisableCollision()
+			for _, v in ipairs(clone:GetDescendants()) do
+				if v:IsA("BasePart") and v.Name == "Collision" then
+					v.CanCollide = false
+				end
+			end
+		end
+
+		local function SwingOpen(angle)
+			if not clone.Parent then
+				return
+			end
+
+			if openSound then
+				openSound:Play()
+			end
+
+			if bellSound then
+				bellSound:Play()
+			end
+
+			TweenService:Create(
+				cloneDoor,
+				TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out),
+				{CFrame = OpenCFFor(angle)}
+			):Play()
+		end
+
+		Watch(spot, function(state, arg)
+			if state ~= "open" or triggered then
+				return
+			end
+
+			triggered = true
+
+			if customPrompt then
+				customPrompt:Destroy()
+			end
+
+			DisableCollision()
+			SwingOpen(arg)
+		end)
+
+		task.spawn(function()
 			while door.Parent and clone.Parent do
 				if realPrompt
 					and realPrompt.Parent
@@ -465,12 +612,7 @@ local function SetupLockedDoor(door)
 						end
 
 						customPrompt:Destroy()
-
-						for _, v in ipairs(clone:GetDescendants()) do
-							if v:IsA("BasePart") and v.Name == "Collision" then
-								v.CanCollide = false
-							end
-						end
+						DisableCollision()
 
 						local char =
 							LocalPlayer.Character
@@ -488,42 +630,13 @@ local function SetupLockedDoor(door)
 						local targetCF =
 							CFrame.lookAt(targetPos, cf.Position)
 
-						local oldCF = cloneDoor.CFrame
+						local angle = 95
 
-						local function GetOpenCF()
-							local angle = 95
-
-							local relative =
-								cloneDoor.CFrame:PointToObjectSpace(
-									hrp.Position
-								)
-
-							if relative.Z > 0 then
-								angle = -95
-							end
-
-							if hinge and hinge:IsA("BasePart") then
-								local offset =
-									hinge.CFrame:ToObjectSpace(oldCF)
-
-								return
-									hinge.CFrame
-									* CFrame.Angles(
-										0,
-										math.rad(angle),
-										0
-									)
-									* offset
-							else
-								return
-									oldCF
-									* CFrame.Angles(
-										0,
-										math.rad(angle),
-										0
-									)
-							end
+						if cloneDoor.CFrame:PointToObjectSpace(hrp.Position).Z > 0 then
+							angle = -95
 						end
+
+						Send(spot, "open", angle)
 
 						hum.AutoRotate = false
 						hrp.Anchored = true
@@ -578,29 +691,7 @@ local function SetupLockedDoor(door)
 							Anim:Destroy()
 						end)
 
-						task.delay(0.3, function()
-							if not clone.Parent then
-								return
-							end
-
-							if openSound then
-								openSound:Play()
-							end
-
-							if bellSound then
-								bellSound:Play()
-							end
-
-							TweenService:Create(
-								cloneDoor,
-								TweenInfo.new(
-									1,
-									Enum.EasingStyle.Exponential,
-									Enum.EasingDirection.Out
-								),
-								{CFrame = GetOpenCF()}
-							):Play()
-						end)
+						task.delay(0.3, SwingOpen, angle)
 
 						task.delay(0.4, function()
 							if hrp.Parent then
@@ -739,6 +830,35 @@ local function SetupDoor(door)
 		DoorData[door].Prompt = prompt
 
 		local autoOpen = false
+		local spot = SpotKey("d", knob) -- knob không bị tách ra nên vị trí đã lấy sẵn
+
+		local function RestoreParts()
+			for _, info in ipairs(moved) do
+				if info.Object and info.Parent then
+					info.Object.Parent = info.Parent
+				end
+			end
+		end
+
+		local function MarkLatest()
+			local room = tonumber(door.Parent.Name)
+
+			if room and room == LatestRoom.Value then
+				DoorData[door].AutoMode = true
+				DoorData[door].PermanentAuto = true
+			end
+		end
+
+		Watch(spot, function(state)
+			if state ~= "open" or not door.Parent then
+				return
+			end
+
+			MarkLatest()
+			autoOpen = true
+			prompt:Destroy()
+			RestoreParts()
+		end)
 
 		prompt.PromptShown:Connect(function()
 			if SpeedAutoPrompt then
@@ -785,6 +905,7 @@ local function SetupDoor(door)
 			end
 
 			prompt:Destroy()
+			Send(spot, "open")
 
 			if workspace:FindFirstChild("RipperBla") then
 				for _, info in ipairs(moved) do
@@ -1188,6 +1309,43 @@ local function SetupWardrobe(wardrobe)
 			anim:Destroy()
 		end
 
+		local spot = SpotKey("wr", main:IsA("BasePart") and main or doors[1])
+		local realConnection
+
+		-- Bật prompt thật của game đúng một lần
+		local function EnableRealPrompt()
+			if realConnection then
+				realConnection:Disconnect()
+			end
+
+			oldPrompt.Enabled = true
+
+			realConnection = oldPrompt.Triggered:Connect(function()
+				oldPrompt.Enabled = false
+				realConnection:Disconnect()
+			end)
+		end
+
+		local function FinishClose()
+			if track then
+				track:AdjustSpeed(0.7)
+
+				task.spawn(function()
+					local remaining = track.Length - track.TimePosition
+					task.wait(math.max(remaining / 0.7, 0))
+					if state == "opening" then
+						state = "open"
+						SetPrompts(true, false)
+					end
+					busy = false
+				end)
+			else
+				state = "open"
+				SetPrompts(true, false)
+				busy = false
+			end
+		end
+
 		local function OpenWardrobe()
 			if busy or state ~= "open" then
 				return
@@ -1196,12 +1354,8 @@ local function SetupWardrobe(wardrobe)
 			busy = true
 state = "close"
 SetPrompts(false, false)
-oldPrompt.Enabled = true
-
-local brocmon = oldPrompt.Triggered:Connect(function() 
-oldPrompt.Enabled = false
-brocmon:Disconnect() 
-end) 
+EnableRealPrompt()
+Send(spot, "open")
 
 			local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
 			local hum = char:WaitForChild("Humanoid")
@@ -1253,6 +1407,7 @@ StopMainCheck()
 StopHiddenCheck()
 SetPrompts(false, false)
 oldPrompt.Enabled = false
+Send(spot, "close")
 
 			local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
 			local hum = char:WaitForChild("Humanoid")
@@ -1287,25 +1442,62 @@ oldPrompt.Enabled = false
 					hum.AutoRotate = true
 				end
 
-				if track then
-					track:AdjustSpeed(0.7)
-
-					task.spawn(function()
-						local remaining = track.Length - track.TimePosition
-						task.wait(math.max(remaining / 0.7, 0))
-						if state == "opening" then
-							state = "open"
-							SetPrompts(true, false)
-						end
-						busy = false
-					end)
-				else
-					state = "open"
-					SetPrompts(true, false)
-					busy = false
-				end
+				FinishClose()
 			end)
 		end
+
+		Watch(spot, function(newState)
+			while busy and wardrobe.Parent do
+				task.wait()
+			end
+
+			if not wardrobe.Parent then
+				return
+			end
+
+			if newState == "open" and state == "open" then
+				state = "close"
+				SetPrompts(false, false)
+				EnableRealPrompt()
+
+				if enterSound then
+					enterSound:Play()
+				end
+
+				StartMainCheck()
+				PlayWardrobeAnimation()
+
+			elseif newState == "close" and state == "close" then
+				busy = true
+				state = "opening"
+				StopMainCheck()
+				oldPrompt.Enabled = false
+
+				if exitSound then
+					exitSound:Play()
+				end
+
+				task.delay(0.4, FinishClose)
+
+			elseif newState == "inside" and state == "close" then
+				-- người khác đã chui vào: đóng cửa tủ lại
+				StopMainCheck()
+				oldPrompt.Enabled = false
+
+				if track then
+					track:Stop(0)
+					track:Destroy()
+					track = nil
+				end
+
+				if exitSound then
+					exitSound:Play()
+				end
+
+				state = "open"
+				SetPrompts(true, false)
+			end
+		end)
 
 		for _, p in ipairs(prompts) do
 			p.Open.Triggered:Connect(OpenWardrobe)
@@ -1321,6 +1513,7 @@ oldPrompt.Enabled = false
 				exitSound:Play()
 			end
 
+			Send(spot, "inside")
 			StopMainCheck()
 			StartHiddenCheck()
 
