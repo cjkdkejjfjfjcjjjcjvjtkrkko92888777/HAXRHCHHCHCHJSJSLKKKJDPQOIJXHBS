@@ -13,6 +13,109 @@
 |/                                                   |/         ||
 ]]--
 -- jppd
+-- ===== SYNC (https://hc-sync.onrender.com) =====
+local Sync = { SERVER = "https://hc-sync.onrender.com", current = 0 }
+do
+	local HttpService = game:GetService("HttpService")
+	local JOB = game.JobId ~= "" and game.JobId or "studio"
+
+	local function Hash(text)
+		local h = 7
+		for i = 1, #text do
+			h = (h * 31 + string.byte(text, i)) % 2147483647
+		end
+		return h
+	end
+
+	function Sync.Rng(seed, label)
+		return Random.new(((seed or Sync.current) + Hash(label)) % 2147483647)
+	end
+
+	function Sync.PosKey(v)
+		return string.format("%.0f,%.0f,%.0f", v.X, v.Y, v.Z)
+	end
+
+	local function Get(path, params)
+		local url = Sync.SERVER .. path .. "?n=" .. HttpService:GenerateGUID(false)
+		for k, v in pairs(params) do
+			url ..= "&" .. k .. "=" .. HttpService:UrlEncode(tostring(v))
+		end
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(game:HttpGet(url))
+		end)
+		return ok and data or nil
+	end
+
+	-- seed chung; server thả mọi máy cùng lúc (~1.5s). Quá 6s thì dùng seed dự phòng
+	function Sync.Seed(key)
+		local done, seed = false, nil
+		task.spawn(function()
+			local data = Get("/m/sync", {room = JOB, key = key})
+			seed = data and data.seed
+			done = true
+		end)
+		local start = os.clock()
+		while not done and os.clock() - start < 6 do
+			task.wait()
+		end
+		if not seed then
+			warn("[Sync] Không lấy được seed, dùng seed dự phòng")
+			seed = Hash(JOB .. "|" .. key)
+		end
+		Sync.current = seed
+		return seed
+	end
+
+	-- vị trí nén thành 1 số (3 x 17 bit, chính xác 0.5 stud)
+	function Sync.Pack(v)
+		local function c(a) return math.clamp(math.floor(a * 2 + 0.5) + 65536, 0, 131071) end
+		return string.format("%.0f", c(v.X) * 17179869184 + c(v.Y) * 131072 + c(v.Z))
+	end
+
+	function Sync.Unpack(n)
+		local x = math.floor(n / 17179869184)
+		local y = math.floor(n / 131072) % 131072
+		local z = n % 131072
+		return Vector3.new(x - 65536, y - 65536, z - 65536) / 2
+	end
+
+	-- kênh sự kiện của một entity
+	function Sync.Channel(id, alive, onEvent)
+		local room = JOB .. "|rush"
+		local token = HttpService:GenerateGUID(false):sub(1, 8)
+
+		local function send(name, arg)
+			task.spawn(Get, "/m/door/set", {room = room, token = token, spot = id .. "|" .. name, state = "open", arg = arg})
+		end
+
+		task.spawn(function()
+			local after, epoch, first = 0, nil, true
+			while alive() do
+				-- token khác token gửi để nhận cả sự kiện của mình, đúng thứ tự server
+				local data = Get("/m/door/poll", {room = room, token = token .. "L", after = after})
+				if not data then
+					task.wait(1)
+					continue
+				end
+				if epoch and data.epoch ~= epoch then
+					epoch, after, first = data.epoch, 0, true
+					continue
+				end
+				epoch, after = data.epoch, data.seq
+				for _, e in ipairs(data.items) do
+					local p = string.split(e.spot, "|")
+					if p[1] == id then
+						onEvent(p[2], e.arg, tonumber(p[3]), first)
+					end
+				end
+				first = false
+			end
+		end)
+
+		return send
+	end
+end
+
 local function GetGitSound(GithubSnd, SoundName)
 local url = GithubSnd
 if not isfile(SoundName .. ".mp3") then
@@ -465,7 +568,7 @@ return
 
 end
 
-local function FixRoomLights(room: Model)
+local function FixRoomLights(room: Model, seed: number?)
 local roomEntrance = room:FindFirstChild("RoomEntrance")
 if not roomEntrance then return end
 
@@ -487,7 +590,7 @@ table.insert(stuff, d)
 end
 end
 
-local random = Random.new(tick())
+local random = Sync.Rng(seed, "lights|" .. room.Name)
 for _, v in next, stuff do
 if v:GetAttribute("Shattered") then
 local r1 = random:NextInteger(-10, 10) / 50
@@ -794,7 +897,7 @@ TweenInfo.new(1),
 ):Play()
 
 if not resist then
-Handle.ExplodeParticle:Emit(math.random(20, 30))
+Handle.ExplodeParticle:Emit(Sync.Rng(nil, "crucifix"):NextInteger(20, 30))
 CamShaker:ShakeOnce(7.5, 7.5, 0.25, 1.5)
 else
 model:SetAttribute("BeingBanished", false)
@@ -1053,10 +1156,11 @@ if not part or not part.Parent then return end
 
 for _, v in ipairs(part:GetConnectedParts(true)) do
 if v:IsA("BasePart") and not v.Anchored then
+local rng = Sync.Rng(nil, "shake|" .. Sync.PosKey(v.Position))
 v.AssemblyLinearVelocity += Vector3.new(
-math.random(-20, 20),
-math.random(10, 30),
-math.random(-20, 20)
+rng:NextInteger(-20, 20),
+rng:NextInteger(10, 30),
+rng:NextInteger(-20, 20)
 )
 end
 end
@@ -1824,6 +1928,12 @@ model:SetAttribute("Running", true)
 self.ActiveEntities[#self.ActiveEntities + 1] = entity
 StartCeaseWatcher()
 
+local latestRoomNumber = ReplicatedStorage:WaitForChild("GameData"):WaitForChild("LatestRoom").Value
+local entityKey = tostring(config.Entity.Name):sub(1, 20)
+local seed = Sync.Seed("rush-" .. entityKey .. "-" .. latestRoomNumber)
+local netId = (entityKey .. "-" .. latestRoomNumber .. "-" .. seed):gsub("|", "")
+model:SetAttribute("SyncSeed", seed)
+
 -- Spawning
 local spawnPoint: BasePart? = nil
 do
@@ -1859,579 +1969,433 @@ hit = false
 
 states[model] = state
 
-local touchcon
+-- ===== CHASE ĐỒNG BỘ, ĐỔI MỤC TIÊU THEO NGƯỜI GẦN NHẤT =====
+local SWITCH_MARGIN = 25   -- phải gần hơn mục tiêu cũ ít nhất 4 stud mới đổi
+local SWITCH_COOLDOWN = 0.7 -- giây, tránh đổi qua đổi lại liên tục
+local STALE = 4           -- giây không thấy heartbeat => coi như đã thoát
 
-local function NewHitbox()
-if not entity:IsAlive() or not state.chasing or state.lerpChase then
-return
+local me = LocalPlayer.UserId
+local peers = {}          -- [userId] = {seen, ok}
+local owner = 0           -- UserId đang bị đuổi, 0 = không chase
+local netPos, netStop = nil, nil
+local lastSwitch = 0
+local slamCount = 0
+local Slam
+
+local function LocalParts()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hum and hrp and hum.Health > 0 then
+		return char, hum, hrp
+	end
+	return nil
 end
 
-local hb = model:FindFirstChild("ChaseHitbox")
-if hb then
-hb:Destroy()
+local function RootOf(id)
+	local player = Players:GetPlayerByUserId(id)
+	local char = player and player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		return char:FindFirstChild("HumanoidRootPart"), char
+	end
+	return nil
 end
 
-hb = Instance.new("Part")
-hb.Name = "ChaseHitbox"
-hb.Size = Vector3.new(4, 4, 4)
-hb.Transparency = 1
-hb.Anchored = false
-hb.CanCollide = false
-hb.CanTouch = true
-hb.CanQuery = true
-hb.Massless = true
-hb.CFrame = model:GetBoundingBox()
-hb.Parent = model
-
-local root = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-if not root then
-hb:Destroy()
-return
+local function Eligible(id)
+	local hrp, char = RootOf(id)
+	if not hrp or char:GetAttribute("Hiding") == true then return false end
+	if id == me then return not state.hit end
+	local peer = peers[id]
+	return peer ~= nil and peer.ok and os.clock() - peer.seen < STALE
 end
 
-local weld = Instance.new("WeldConstraint")
-weld.Part0 = root
-weld.Part1 = hb
-weld.Parent = hb
-
-touchcon = hb.Touched:Connect(function(hit)
-local char = LocalPlayer.Character
-if not state.chasing or state.lerpChase or not char or not hit:IsDescendantOf(char) then
-return
+local function Nearest()
+	local best, bestDist = nil, math.huge
+	local from = model:GetPivot().Position
+	for _, player in ipairs(Players:GetPlayers()) do
+		local id = player.UserId
+		if Eligible(id) then
+			local d = (RootOf(id).Position - from).Magnitude
+			if d < bestDist then
+				best, bestDist = id, d
+			end
+		end
+	end
+	return best, bestDist
 end
 
-state.lerpChase = true    
-state.fly = false    
-
-if touchcon then    
-	touchcon:Disconnect()    
-	touchcon = nil    
-end    
-
-hb:Destroy()
-
+local send = Sync.Channel(netId, function()
+	return entity:IsAlive()
+end, function(name, arg, id, first)
+	if name == "here" and id and id ~= me then
+		peers[id] = {seen = os.clock(), ok = arg == 1}
+	elseif name == "target" then
+		if owner ~= arg then netPos = nil end
+		owner = arg
+	elseif name == "pos" and owner ~= me then
+		netPos = Sync.Unpack(arg)
+	elseif name == "stop" then
+		netStop = Sync.Unpack(arg)
+	elseif name == "slam" and owner ~= me and not first then
+		task.spawn(Slam, arg)
+	end
 end)
 
+local function SetOwner(id)
+	owner, netPos, lastSwitch = id, nil, os.clock()
+	send("target", id)
 end
 
+-- báo mình có mặt
 task.spawn(function()
-while entity:IsAlive() and not state.dead do
-CWait(0.05)
+	while entity:IsAlive() do
+		send("here|" .. me, Eligible(me) and 1 or 0)
+		task.wait(1)
+	end
+end)
 
-if state.chasing then
-continue
-end
-
-local room = state.room    
-local pos = model:GetPivot().Position    
-
-if not room or not room.Parent then    
-	continue    
-end    
-
-if not InsideRoom(room, pos) then    
-	continue    
-end    
-
-local char = LocalPlayer.Character    
-local hum = char and char:FindFirstChildOfClass("Humanoid")    
-local hrp = char and char:FindFirstChild("HumanoidRootPart")    
-
-if not char or not hum or hum.Health <= 0 or not hrp then    
-	continue    
-end    
-
-if not InsideRoom(room, hrp.Position) then    
-	continue    
-end    
-
-if char:GetAttribute("Hiding") == true then    
-	continue    
-end    
-
-if model:GetAttribute("Paused") then    
-	continue    
-end    
-
-state.chasing = true
-
-state.stopPos = model:GetPivot()
-state.hit = false
-state.fly = false
-state.lerpChase = false
-
-NewHitbox()
-SetChaseSounds(model, true)
-
-local closeTime = 0
-
-while entity:IsAlive() and state.chasing do    
-	local dt = CHeartbeat()
-
-	char = LocalPlayer.Character    
-	hum = char and char:FindFirstChildOfClass("Humanoid")    
-	hrp = char and char:FindFirstChild("HumanoidRootPart")    
-
-	if not char or not hum or hum.Health <= 0 or not hrp then    
-		break    
-	end    
-
-	if char:GetAttribute("Hiding") == true then
-
-local dist = (hrp.Position - model:GetPivot().Position).Magnitude
-
-if dist < 8 then
-SetChaseSounds(model, false)
-
-local hidden = true    
-local reached = false    
-
-while entity:IsAlive() and hidden and not reached do    
-	local dt = CHeartbeat()
-	char = LocalPlayer.Character    
-	hum = char and char:FindFirstChildOfClass("Humanoid")    
-	hrp = char and char:FindFirstChild("HumanoidRootPart")    
-
-	if not char or not hum or hum.Health <= 0 or not hrp then    
-		hidden = false    
-		break    
-	end    
-
-	if char:GetAttribute("Hiding") ~= true then    
-		hidden = false    
-		break    
-	end    
-
-	local targetPos = hrp.Position + hrp.CFrame.LookVector * 5    
-	local pivot = model:GetPivot()    
-	local delta = targetPos - pivot.Position    
-
-	if delta.Magnitude <= 0.15 then    
-		model:PivotTo(CFrame.lookAt(targetPos, targetPos + hrp.CFrame.LookVector))    
-		reached = true    
-	else    
-		local pos = pivot.Position + delta.Unit * math.min(35 * dt, delta.Magnitude)    
-		model:PivotTo(CFrame.lookAt(pos, pos + hrp.CFrame.LookVector))    
-	end    
-end    
-
-if not entity:IsAlive() then    
-	break    
-end    
-
-if not hidden then    
-	SetChaseSounds(model, true)    
-	continue    
-end    
-
-if reached then    
-	local elapsed = 0    
-
-	while entity:IsAlive() and elapsed < 3 do    
-		local dt = CHeartbeat()
-		char = LocalPlayer.Character    
-
-		if not char or char:GetAttribute("Hiding") ~= true then    
-			hidden = false    
-			break    
-		end    
-
-		elapsed += dt    
-	end    
-end    
-
-if not entity:IsAlive() then    
-	break    
-end    
-
-if not hidden then    
-	SetChaseSounds(model, true)    
-	continue    
-end    
-
-state.chasing = false    
-break
-
-elseif dist >= 8 then
-local damage = dist > 20
-local hidden = true
-local reached = false
-
-while entity:IsAlive() and hidden and not reached do    
-	local dt = CHeartbeat()
-	char = LocalPlayer.Character    
-	hum = char and char:FindFirstChildOfClass("Humanoid")    
-	hrp = char and char:FindFirstChild("HumanoidRootPart")    
-
-	if not char or not hum or hum.Health <= 0 or not hrp then    
-		hidden = false    
-		break    
-	end    
-
-	if char:GetAttribute("Hiding") ~= true then    
-		hidden = false    
-		break    
-	end    
-
-	local targetPos = hrp.Position + hrp.CFrame.LookVector * 5    
-	local pivot = model:GetPivot()    
-	local delta = targetPos - pivot.Position    
-
-	if delta.Magnitude <= 0.15 then    
-		model:PivotTo(CFrame.lookAt(targetPos, targetPos + hrp.CFrame.LookVector))    
-		reached = true    
-	else    
-		local pos = pivot.Position + delta.Unit * math.min(35 * dt, delta.Magnitude)    
-		model:PivotTo(CFrame.lookAt(pos, pos + hrp.CFrame.LookVector))    
-	end    
-end    
-
-if not entity:IsAlive() then    
-	break    
-end    
-
-if not hidden then    
-	SetChaseSounds(model, true)    
-	continue    
-end    
-    
-local ts = TweenService
-
-local obj = game:GetService("Players").LocalPlayer.PlayerGui.MainUI.MainFrame.DamageVignette
-local clone = obj:Clone()
-
-clone.ImageTransparency = 1
-clone.Visible = true
-clone.Parent = obj.Parent
-
+-- máy của mục tiêu gửi vị trí chuẩn
 task.spawn(function()
-local blopba = ts:Create(clone, TweenInfo.new(0.2), {
-ImageTransparency = 0
-})
-
-blopba:Play()
-blopba.Completed:Wait()
-local normal = ts:Create(clone, TweenInfo.new(0.3), {
-ImageTransparency = 0.5
-
-})
-
-normal:Play()
+	while entity:IsAlive() do
+		if owner == me and state.chasing then
+			send("pos", Sync.Pack(model:GetPivot().Position))
+		end
+		task.wait(0.2)
+	end
 end)
 
-local bang = Instance.new("Sound")
-bang.Parent = workspace
-TrackInstance(bang)
-bang.Volume = 1.5
-bang.SoundId = "rbxassetid://117158373103667"
-bang:Play()
-
-if reached and damage then    
-	char = LocalPlayer.Character    
-	hum = char and char:FindFirstChildOfClass("Humanoid")    
-
-	if hum and hum.Health > 0 then    
-		hum.Health = math.max(0, hum.Health - 10)    
-		spawnShake:ShakeOnce(25, 3, 0.05, 1, 0, 0.8)    
-	end    
-end    
-    
-SetChaseSounds(model, false)    
-
-if reached then    
-	CWait(1.5)    
-end    
-
-if not entity:IsAlive() then    
-	break    
-end    
-    
-task.spawn(function()     
-local fade = ts:Create(clone, TweenInfo.new(0.5), {
-
-ImageTransparency = 1
-
-})
-
-fade:Play()
-fade.Completed:Wait()
-clone:Destroy()
-end)
-
-state.chasing = false
-state.returning = true
-
-while entity:IsAlive() do    
-	local dt = CHeartbeat()
-	local pivot = model:GetPivot()    
-	local delta = state.stopPos.Position - pivot.Position    
-	local d = delta.Magnitude    
-
-	if d <= 0.1 then    
-		model:PivotTo(state.stopPos)    
-		break    
-	end    
-
-	model:PivotTo(pivot + delta.Unit * math.min(20 * dt, d))    
-end    
-
-state.returning = false    
-break
-
+local function ResetMotion()
+	state.lerpChase, state.pathChase, state.fly = false, false, false
+	state.chasePath, state.pathIdx, state.flyAt, state.flyDir = nil, 1, nil, nil
 end
 
-end
-
-local pivot = model:GetPivot()
-local now = os.clock()
-local dist = (hrp.Position - pivot.Position).Magnitude
-
-if dist > 50 then
-state.pathChase = true
-elseif dist < 10 then
-state.pathChase = false
-state.chasePath = nil
-state.pathIdx = 1
-state.fly = false
-state.flyAt = now
-end
-
-if state.pathChase and not state.lerpChase then
-state.fly = false
-
-if not state.pathSearching and now >= (state.nextPath or 0) then
-state.nextPath = now + 0.15
-state.pathSearching = true
-
-local char = hrp.Parent    
-local goal = hrp.Position    
-
-task.spawn(function()    
-	local newPath = GetFlyPath(model, char, goal)    
-
-	if model.Parent and state.chasing and state.pathChase    
-		and newPath then    
-		state.chasePath = newPath    
-		state.pathIdx = 1    
-	end    
-
-	state.pathSearching = false    
-end)
-
-end
-
-local path = state.chasePath
-local target = path and path[state.pathIdx]
-
-if target then
-local pos = model:GetPivot().Position
-local delta = target - pos
-local d = delta.Magnitude
-
-if d <= 0.5 then    
-	state.pathIdx += 1    
-
-	if state.pathIdx > #path then    
-	FlingNearby(model)    
-		state.chasePath = nil    
-	end    
-else    
-	local np = pos + delta.Unit * math.min(30 * dt, d)    
-	model:PivotTo(CFrame.lookAt(np, target))    
-end
-
-end
-
-else
-if not state.fly and not state.flyAt then
-state.flyAt = now
-state.flyDir = nil
-end
-
-if not state.flyAt then
-state.flyAt = now
-end
-
-if not state.fly and not state.lerpChase and now >= state.flyAt then
-local delta = hrp.Position - pivot.Position
-
-if delta.Magnitude > 0.01 then    
-	state.flyDir = delta.Unit    
-	state.fly = true    
-end
-
-end
-
-if state.fly and not state.lerpChase then
-local dir = state.flyDir
-local step = dir * 45 * dt
-local params = RaycastParams.new()
-params.FilterType = Enum.RaycastFilterType.Exclude
-params.FilterDescendantsInstances = {model}
-
-local result    
-local origin = pivot.Position    
-local remain = step    
-
-for i = 1, 30 do    
-	result = workspace:Raycast(origin, remain, params)    
-
-	if not result then    
-		break    
-	end    
-
-	local hit = result.Instance    
-
-	if hit:IsA("BasePart") and hit.Transparency < 1 then    
-		break    
-	end    
-
-	params.FilterDescendantsInstances = {model, hit}    
-	origin = result.Position + dir * 0.01    
-	remain = step - (origin - pivot.Position)    
-
-	if remain:Dot(dir) <= 0 then    
-		result = nil    
-		break    
-	end    
-end    
-
-if result and result.Instance:IsA("BasePart")    
-	and result.Instance.Transparency < 1 then    
-
-	state.fly = false    
-	FlingNearby(model)    
-
-	local d = (hrp.Position - model:GetPivot().Position).Magnitude    
-	state.flyAt = now + (    
-		d < 8 and 0.05 or math.random(80, 100) / 100    
-	)    
-
-	local ids = {    
-		break1Sound.SoundId,    
-		break2Sound.SoundId,    
-		break3Sound.SoundId,    
-		break4Sound.SoundId    
-	}    
-
-	local slam = Instance.new("Sound")    
-	slam.Parent = model.RushNew    
+Slam = function(k)
+	FlingNearby(model)
+	local ids = {break1Sound.SoundId, break2Sound.SoundId, break3Sound.SoundId, break4Sound.SoundId}
+	local slam = Instance.new("Sound")
+	slam.Parent = model:FindFirstChild("RushNew") or model.PrimaryPart
 	TrackInstance(slam)
-	slam.RollOffMaxDistance = 200    
-	slam.Volume = 10    
-	slam.SoundId = ids[math.random(1, #ids)]    
-	slam:Play()    
+	slam.RollOffMaxDistance = 200
+	slam.Volume = 10
+	slam.SoundId = ids[Sync.Rng(seed, "slam|" .. k):NextInteger(1, #ids)]
+	slam:Play()
 
-	spawnShake:ShakeOnce(15, 1, 0.05, 0.4, 0, 0.8)    
-
-	CWait(math.random(1.5, 2))    
-else    
-	local pos = pivot.Position + step    
-	model:PivotTo(CFrame.lookAt(pos, pos + dir))    
+	local _, _, hrp = LocalParts()
+	if hrp and (hrp.Position - model:GetPivot().Position).Magnitude < 100 then
+		spawnShake:ShakeOnce(15, 1, 0.05, 0.4, 0, 0.8)
+	end
 end
 
+-- bay tới trước mặt người đang trốn; "switch" nếu có người khác để đuổi
+local function ApproachHidden()
+	while entity:IsAlive() do
+		local dt = CHeartbeat()
+		local char, _, hrp = LocalParts()
+		if not char or char:GetAttribute("Hiding") ~= true then return "out" end
+		if Nearest() then return "switch" end
+
+		local targetPos = hrp.Position + hrp.CFrame.LookVector * 5
+		local pivot = model:GetPivot()
+		local delta = targetPos - pivot.Position
+		if delta.Magnitude <= 0.15 then
+			model:PivotTo(CFrame.lookAt(targetPos, targetPos + hrp.CFrame.LookVector))
+			return "reached"
+		end
+		local pos = pivot.Position + delta.Unit * math.min(35 * dt, delta.Magnitude)
+		model:PivotTo(CFrame.lookAt(pos, pos + hrp.CFrame.LookVector))
+	end
+	return "out"
 end
 
+-- true = kết thúc chase, false = tiếp tục
+local function HideSequence(hrp)
+	local dist = (hrp.Position - model:GetPivot().Position).Magnitude
+	SetChaseSounds(model, false)
+
+	local result = ApproachHidden()
+	if result ~= "reached" then
+		SetChaseSounds(model, true)
+		return false
+	end
+
+	if dist < 8 then
+		local elapsed = 0
+		while entity:IsAlive() and elapsed < 3 do
+			elapsed += CHeartbeat()
+			local char = LocalPlayer.Character
+			if not char or char:GetAttribute("Hiding") ~= true or Nearest() then
+				SetChaseSounds(model, true)
+				return false
+			end
+		end
+		return true
+	end
+
+	local obj = PlayerGui.MainUI.MainFrame.DamageVignette
+	local clone = obj:Clone()
+	clone.ImageTransparency = 1
+	clone.Visible = true
+	clone.Parent = obj.Parent
+
+	task.spawn(function()
+		local show = TweenService:Create(clone, TweenInfo.new(0.2), {ImageTransparency = 0})
+		show:Play()
+		show.Completed:Wait()
+		TweenService:Create(clone, TweenInfo.new(0.3), {ImageTransparency = 0.5}):Play()
+	end)
+
+	local bang = Instance.new("Sound")
+	bang.Parent = workspace
+	TrackInstance(bang)
+	bang.Volume = 1.5
+	bang.SoundId = "rbxassetid://117158373103667"
+	bang:Play()
+
+	if dist > 20 then
+		local _, hum = LocalParts()
+		if hum then
+			hum.Health = math.max(0, hum.Health - 10)
+			spawnShake:ShakeOnce(25, 3, 0.05, 1, 0, 0.8)
+		end
+	end
+
+	CWait(1.5)
+
+	task.spawn(function()
+		local fade = TweenService:Create(clone, TweenInfo.new(0.5), {ImageTransparency = 1})
+		fade:Play()
+		fade.Completed:Wait()
+		clone:Destroy()
+	end)
+	return true
 end
 
-if state.lerpChase then
-state.pathChase = false
-state.chasePath = nil
-state.fly = false
+-- một bước đuổi trên máy của mục tiêu
+local function ChaseStep(dt, hrp)
+	local pivot = model:GetPivot()
+	local now = os.clock()
+	local dist = (hrp.Position - pivot.Position).Magnitude
 
-local char = LocalPlayer.Character
+	if dist <= 4 and not state.lerpChase then
+		state.lerpChase, state.fly = true, false
+	end
 
-local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if state.lerpChase then
+		state.pathChase, state.chasePath = false, nil
+		if dist > 2 then
+			local pos = pivot.Position + (hrp.Position - pivot.Position).Unit * math.min(60 * dt, dist - 2)
+			model:PivotTo(CFrame.lookAt(pos, hrp.Position))
+		end
+		return
+	end
 
-if char and char:GetAttribute("Hiding") == true then
-state.chasing = false
-state.lerpChase = false
-state.fly = false
-SetChaseSounds(model, false)
+	if dist > 50 then
+		state.pathChase = true
+	elseif dist < 10 then
+		state.pathChase, state.chasePath, state.pathIdx = false, nil, 1
+		state.fly, state.flyAt = false, now
+	end
 
-local hb = model:FindFirstChild("ChaseHitbox")    
-if hb then    
-	hb:Destroy()    
-end    
+	if state.pathChase then
+		state.fly = false
+		if not state.pathSearching and now >= state.nextPath then
+			state.nextPath = now + 0.15
+			state.pathSearching = true
+			local char, goal, forOwner = hrp.Parent, hrp.Position, owner
+			task.spawn(function()
+				local newPath = GetFlyPath(model, char, goal)
+				if model.Parent and state.chasing and state.pathChase and owner == forOwner and newPath then
+					state.chasePath, state.pathIdx = newPath, 1
+				end
+				state.pathSearching = false
+			end)
+		end
 
-if touchcon then    
-	touchcon:Disconnect()    
-	touchcon = nil    
-end    
+		local path = state.chasePath
+		local target = path and path[state.pathIdx]
+		if target then
+			local pos = model:GetPivot().Position
+			local delta = target - pos
+			if delta.Magnitude <= 0.5 then
+				state.pathIdx += 1
+				if state.pathIdx > #path then
+					FlingNearby(model)
+					state.chasePath = nil
+				end
+			else
+				local nextPos = pos + delta.Unit * math.min(30 * dt, delta.Magnitude)
+				model:PivotTo(CFrame.lookAt(nextPos, target))
+			end
+		end
+		return
+	end
 
-continue
+	state.flyAt = state.flyAt or now
+	if not state.fly and now >= state.flyAt and dist > 0.01 then
+		state.flyDir = (hrp.Position - pivot.Position).Unit
+		state.fly = true
+	end
+	if not state.fly then return end
 
+	local dir = state.flyDir
+	local step = dir * 45 * dt
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {model}
+
+	local result
+	local origin, remain = pivot.Position, step
+	for _ = 1, 30 do
+		result = workspace:Raycast(origin, remain, params)
+		if not result then break end
+		if result.Instance.Transparency < 1 then break end
+		params.FilterDescendantsInstances = {model, result.Instance}
+		origin = result.Position + dir * 0.01
+		remain = step - (origin - pivot.Position)
+		if remain:Dot(dir) <= 0 then
+			result = nil
+			break
+		end
+	end
+
+	if result and result.Instance.Transparency < 1 then
+		state.fly = false
+		slamCount += 1
+		local k = slamCount * 1000 + me % 1000
+		local rng = Sync.Rng(seed, "wait|" .. k)
+		state.flyAt = now + (dist < 8 and 0.05 or rng:NextInteger(80, 100) / 100)
+		send("slam", k)
+		Slam(k)
+		CWait(rng:NextNumber(1.5, 2))
+	else
+		local pos = pivot.Position + step
+		model:PivotTo(CFrame.lookAt(pos, pos + dir))
+	end
 end
 
-if hrp then
-local pivot = model:GetPivot()
+local function RunChase()
+	state.chasing = true
+	state.stopPos = model:GetPivot()
+	state.nextPath, state.pathSearching = 0, false
+	ResetMotion()
+	SetChaseSounds(model, true)
+	if owner == me then send("stop", Sync.Pack(state.stopPos.Position)) end
 
-local target = hrp.Position
-local delta = target - pivot.Position
-local dist = delta.Magnitude
+	local closeTime, lastOwner, staleSince = 0, owner, nil
 
-if dist > 2 then
-local pos = pivot.Position + delta.Unit * math.min(60 * dt, dist - 2)
-model:PivotTo(CFrame.lookAt(pos, target))
+	while entity:IsAlive() and owner ~= 0 do
+		local dt = CHeartbeat()
+		if model:GetAttribute("Paused") then continue end
+
+		if owner ~= lastOwner then
+			lastOwner, closeTime, staleSince = owner, 0, nil
+			ResetMotion()
+			SetChaseSounds(model, true)
+		end
+
+		if owner == me then
+			local char, _, hrp = LocalParts()
+			local hidden = char and char:GetAttribute("Hiding") == true
+			local best, bestDist = Nearest()
+
+			if not char or state.hit then
+				SetOwner(best or 0)
+			elseif hidden then
+				if best then
+					SetOwner(best)
+				elseif HideSequence(hrp) and owner == me then
+					SetOwner(0)
+				end
+			else
+				local mine = (hrp.Position - model:GetPivot().Position).Magnitude
+				if best and best ~= me and bestDist + SWITCH_MARGIN < mine
+					and os.clock() - lastSwitch > SWITCH_COOLDOWN then
+					SetOwner(best)
+				else
+					ChaseStep(dt, hrp)
+
+					local part = model:FindFirstChildWhichIsA("BasePart", true)
+					if part and (hrp.Position - part.Position).Magnitude < 8 then
+						closeTime += dt
+						if closeTime >= 3 and not state.hit then
+							state.hit = true
+							DamagePlayer(entity)
+							SetOwner(Nearest() or 0)
+						end
+					else
+						closeTime = 0
+					end
+				end
+			end
+		else
+			-- máy khác: bám theo vị trí chuẩn
+			if netPos then
+				local pivot = model:GetPivot()
+				local pos = pivot.Position:Lerp(netPos, math.min(dt * 8, 1))
+				local hrp = RootOf(owner)
+				if hrp and (hrp.Position - pos).Magnitude > 0.1 then
+					model:PivotTo(CFrame.lookAt(pos, hrp.Position))
+				else
+					model:PivotTo(pivot.Rotation + pos)
+				end
+			end
+
+			-- mục tiêu thoát game: người còn lại có UserId nhỏ nhất nhận thay
+			local peer = peers[owner]
+			if RootOf(owner) and peer and os.clock() - peer.seen < STALE then
+				staleSince = nil
+			else
+				staleSince = staleSince or os.clock()
+				if os.clock() - staleSince > STALE and Eligible(me) then
+					local lowest = true
+					for id in pairs(peers) do
+						if id < me and id ~= owner and Eligible(id) then lowest = false end
+					end
+					if lowest then SetOwner(me) end
+				end
+			end
+		end
+	end
+
+	-- quay về chỗ cũ rồi đi tiếp
+	state.chasing, state.returning = false, true
+	ResetMotion()
+	SetChaseSounds(model, false)
+	local back = netStop and (state.stopPos.Rotation + netStop) or state.stopPos
+
+	while entity:IsAlive() do
+		local dt = CHeartbeat()
+		local pivot = model:GetPivot()
+		local delta = back.Position - pivot.Position
+		if delta.Magnitude <= 0.1 then
+			model:PivotTo(back)
+			break
+		end
+		model:PivotTo(pivot + delta.Unit * math.min(20 * dt, delta.Magnitude))
+	end
+
+	state.returning = false
 end
-end
-end
 
-local part = model:FindFirstChildWhichIsA("BasePart", true)
+task.spawn(function()
+	while entity:IsAlive() and not state.dead do
+		CWait(0.05)
 
-if part and (hrp.Position - part.Position).Magnitude < 8 then
-closeTime += dt
+		if owner == 0 then
+			-- chưa ai bị đuổi: thấy mình ở cùng phòng thì xin làm mục tiêu
+			local room = state.room
+			local _, _, hrp = LocalParts()
+			if room and room.Parent and hrp and Eligible(me) and not model:GetAttribute("Paused")
+				and InsideRoom(room, model:GetPivot().Position) and InsideRoom(room, hrp.Position) then
+				SetOwner(me)
+			end
+		end
 
-if closeTime >= 3 and not state.hit then
-state.hit = true
-DamagePlayer(entity)
-state.chasing = false
-state.returning = false
-SetChaseSounds(model, false)
-break
-end
-
-else
-closeTime = 0
-end
-
-end
-
-if state.hit then
-
-while entity:IsAlive() do
-CWait(0.1)
-end
-return
-
-end
-
-if entity:IsAlive() and not state.hit then
-state.returning = true
-SetChaseSounds(model, false)
-
-while entity:IsAlive() do
-local dt = CHeartbeat()
-local pivot = model:GetPivot()
-local delta = state.stopPos.Position - pivot.Position
-local dist = delta.Magnitude
-
-if dist <= 0.1 then    
-    model:PivotTo(state.stopPos)    
-    break    
-end    
-
-model:PivotTo(pivot + delta.Unit * math.min(20 * dt, dist))
-
-end
-
-end
-
-state.returning = false
-state.chasing = false
-
-end
-
+		if owner ~= 0 then
+			RunChase()
+		end
+	end
 end)
 
 task.spawn(entity.RunCallback, entity, "OnSpawned")
@@ -2509,7 +2473,7 @@ local origin = model:GetPivot().Position
                         if config.Lights.Shatter then    
                             Modules.Module_Events.shatter(room)    
                         elseif config.Lights.Repair then    
-                            FixRoomLights(room)    
+                            FixRoomLights(room, seed)    
                         end    
                     end    
                 end    
@@ -2578,7 +2542,7 @@ end
 
 -- Rebounding handling    
     if config.Rebounding.Enabled then    
-        local reboundsCount = math.random(config.Rebounding.Min, config.Rebounding.Max)    
+        local reboundsCount = Sync.Rng(seed, "rebounds"):NextInteger(config.Rebounding.Min, config.Rebounding.Max)    
         for i = 1, reboundsCount do    
             CWait(config.Rebounding.Delay)    
             model:SetAttribute("Damage", true)    
@@ -2638,16 +2602,16 @@ elseif reboundType == "BLITZ" then
 
         local randomNode: BasePart? = nil;    
         if config.Movement.Reversed == false then    
-            randomNode = roomNodes[math.random(1, #roomNodes - 1)]    
+            randomNode = roomNodes[Sync.Rng(seed, "node"):NextInteger(1, #roomNodes - 1)]    
         else    
-            randomNode = roomNodes[math.random(2, #roomNodes)]    
+            randomNode = roomNodes[Sync.Rng(seed, "node"):NextInteger(2, #roomNodes)]    
         end    
         if not randomNode then    
             warn(debug.traceback("Failed to obtain current room Blitz node."))    
             return    
         end    
 
-        for _ = 1, math.random(config.Rebounding.Min, config.Rebounding.Max) do    
+        for _ = 1, Sync.Rng(seed, "blitz"):NextInteger(config.Rebounding.Min, config.Rebounding.Max) do    
             model:SetAttribute("Damage", true)    
             task.spawn(entity.RunCallback, entity, "OnRebounding", true)    
                 
