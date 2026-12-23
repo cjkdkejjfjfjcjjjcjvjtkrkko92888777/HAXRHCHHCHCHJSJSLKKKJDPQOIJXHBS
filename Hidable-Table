@@ -1,5 +1,73 @@
 local CurrentRooms = workspace:WaitForChild("CurrentRooms")
 
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+
+---------------------------------------------------------------- ĐỒNG BỘ CHỖ TRỐN
+local SYNC_URL = "https://hc-sync.onrender.com/m/hide/"
+local TOKEN = HttpService:GenerateGUID(false)
+local ROOM = game.JobId ~= "" and game.JobId or "studio"
+local claiming = false
+
+-- Mọi client phải tính ra cùng một mã cho cùng một cái bàn
+local function SpotKey(obj)
+	local pos = obj.PrimaryPart and obj.PrimaryPart.Position or obj:GetPivot().Position
+	return string.format("%d_%d_%d",
+		math.floor(pos.X + 0.5), math.floor(pos.Y + 0.5), math.floor(pos.Z + 0.5))
+end
+
+-- true = được giữ chỗ, false = có người khác, nil = server không phản hồi
+local function Request(action, spot)
+	local url = SYNC_URL .. action
+		.. "?room=" .. HttpService:UrlEncode(ROOM)
+		.. "&spot=" .. HttpService:UrlEncode(spot)
+		.. "&token=" .. HttpService:UrlEncode(TOKEN)
+		.. "&n=" .. tostring(os.clock())
+
+	local done, result = false, nil
+	task.spawn(function()
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(game:HttpGet(url))
+		end)
+		if ok and type(data) == "table" then
+			result = data.ok
+		end
+		done = true
+	end)
+
+	local start = os.clock()
+	while not done and os.clock() - start < 4 do
+		task.wait()
+	end
+	return result
+end
+
+local function ShowOccupied()
+	pcall(function()
+		require(LocalPlayer.PlayerGui.MainUI.Initiator.Main_Game).caption("Somebody is already hiding in here!", true)
+	end)
+end
+
+-- Giữ chỗ cho tới khi ngừng trốn (ra ngoài, chết, respawn, bàn bị xoá)
+local function HoldSpot(obj, spot, char, hum)
+	task.spawn(function()
+		local last = os.clock()
+		while obj.Parent and LocalPlayer.Character == char and hum.Health > 0
+			and char:GetAttribute("Hiding") do
+			if os.clock() - last >= 2 then
+				last = os.clock()
+				task.spawn(Request, "claim", spot)
+			end
+			task.wait(0.2)
+		end
+		Request("release", spot)
+	end)
+end
+
+---------------------------------------------------------------- BÀN TRỐN
 local function LoadModel(file, url)
 	if not isfile(file) then
 		writefile(file, game:HttpGet(url))
@@ -20,12 +88,12 @@ local function HandleTable(obj)
 	if obj:FindFirstChild("TableCanBeHided") then
 		return
 	end
-	
+
 	for _, v in ipairs(obj:GetDescendants()) do
-	if v:IsA("BasePart") then
-		v.Transparency = 1
+		if v:IsA("BasePart") then
+			v.Transparency = 1
+		end
 	end
-end
 
 	local Model = LoadModel(
 		"TableCanBeHided.txt",
@@ -42,357 +110,331 @@ end
 	if Model.PrimaryPart and obj.PrimaryPart then
 		Model:PivotTo(obj.PrimaryPart.CFrame)
 	end
-	
-	local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
 
-for _, v in ipairs(Model:GetDescendants()) do
-	if v:IsA("ProximityPrompt") then
-		v.Triggered:Connect(function(player)
-			if player ~= LocalPlayer then
-				return
-			end
-
-			local char = LocalPlayer.Character
-			if not char then
-				return
-			end
-			
-			char:SetAttribute("Hiding", true)
-			
-			v.Enabled = false
-
-			local hum = char:FindFirstChildOfClass("Humanoid")
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if not hum or not hrp then
-				return
-			end
-			
-			hum.AutoRotate = false
-			
-			local head = char:WaitForChild("Head")
-local cam = workspace.CurrentCamera
-
-cam.CameraType = Enum.CameraType.Scriptable
-
-local camCon
-camCon = game:GetService("RunService").RenderStepped:Connect(function()
-	if head.Parent then
-		cam.CFrame = head.CFrame
-	end
-end)
-
-			local cf = Model:GetBoundingBox()
-
-for _, obj in ipairs(Model:GetDescendants()) do
-	if obj:IsA("BasePart") then
-		obj.CanCollide = false
-	end
-end
-
-for _, obj in ipairs(char:GetDescendants()) do
-	if obj:IsA("BasePart") then
-		obj.CanCollide = false
-	end
-end
-
-local TweenService = game:GetService("TweenService")
-
-hrp.Anchored = true
-
-local bla = true
-
-local cf, size = Model:GetBoundingBox()
-
-local RunService = game:GetService("RunService")
-
-local faceCon
-faceCon = RunService.RenderStepped:Connect(function()
-	if hrp.Parent then
-	if bla then
-		local pos = hrp.Position
-		local look = Model.PrimaryPart.CFrame.LookVector
-		hrp.CFrame = CFrame.lookAt(pos, pos + look)
-		else
-		local pos = hrp.Position
-		local look = Model.PrimaryPart.CFrame.LookVector
-		hrp.CFrame = CFrame.lookAt(pos, pos + look)
-	end
-	end
-end)
-
-local look = - Model.PrimaryPart.CFrame.LookVector
-
-local pos =
-	cf.Position
-	+ Vector3.new(0, size.Y / 2 - 2, 0)
-	+ look * 1
-
-hrp.CFrame = CFrame.lookAt(pos, pos + look)
-
-TweenService:Create(
-	hrp,
-	TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	{
-		CFrame = hrp.CFrame + Vector3.new(0, 3, 0)
-	}
-):Play()
-
-task.wait(0.25)
-
-local goal = hrp.CFrame - (Model.PrimaryPart.CFrame.LookVector * 2.3)
-
-local tween = TweenService:Create(
-	hrp,
-	TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	{
-		CFrame = goal
-	}
-)
-
-tween:Play()
-
-tween.Completed:Wait()
-
-bla = false
-
-local po = hrp.Position
-local loo = Model.PrimaryPart.CFrame.LookVector
-
-hrp.CFrame = CFrame.lookAt(po, po + loo)
-
-			local animator = hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
-
-			local anim1 = Instance.new("Animation")
-			anim1.AnimationId = "rbxassetid://10065788495"
-
-			local track1 = animator:LoadAnimation(anim1)
-			track1.Priority = Enum.AnimationPriority.Action4
-			track1:Play()
-			
-						local hideClone
-local buttonClone
-local exitRequested = false
-			
-			track1.Ended:Connect(function() 
-
-for _, obj in ipairs(game.Players.LocalPlayer.PlayerGui:GetDescendants()) do
-	if obj:IsA("ImageLabel") and obj.Name == "HideVignette" then
-		hideClone = obj:Clone()
-		hideClone.Name = "HideVignetteClone"
-		hideClone.ImageTransparency = 1
-		hideClone.Visible = true
-		hideClone.Parent = obj.Parent
-
-		TweenService:Create(
-			hideClone,
-			TweenInfo.new(0.5, Enum.EasingStyle.Linear),
-			{ImageTransparency = 0}
-		):Play()
-
-	elseif obj:IsA("ImageButton") and obj.Name == "ButtonUnhide" then
-		buttonClone = obj:Clone()
-		buttonClone.Name = "ButtonUnhideClone"
-
-		local originalPos = obj.Position
-
-		buttonClone.Visible = true
-		buttonClone.Position = originalPos - UDim2.new(0, 0, 2, 0)
-		buttonClone.Parent = obj.Parent
-
-		local tween = TweenService:Create(
-	buttonClone,
-	TweenInfo.new(
-		0.8,
-		Enum.EasingStyle.Quad,
-		Enum.EasingDirection.Out
-	),
-	{Position = originalPos}
-)
-
-tween:Play()
-
-tween.Completed:Connect(function()
-	if buttonClone.Parent then
-		buttonClone.MouseButton1Click:Connect(function()
-			exitRequested = true
-		end)
-	end
-end)
-	end
-end
-end) 
-
-			repeat
-				task.wait()
-			until track1.Length > 0
-
-			task.spawn(function()
-				while track1.IsPlaying do
-					task.wait()
-
-					if track1.TimePosition >= track1.Length - 0.01 then
-						track1:Stop()
-
-						local anim2 = Instance.new("Animation")
-						anim2.AnimationId = "rbxassetid://10065857481"
-
-						local track2 = animator:LoadAnimation(anim2)
-						track2.Priority = Enum.AnimationPriority.Action4
-track2:Play()
-
-anim1:Destroy()
-
-task.spawn(function()
-	while track2.IsPlaying do
-		task.wait(0.1)
-
-		if hum.MoveDirection.Magnitude > 0 or exitRequested then
-			track2:Stop()
-			
-			if buttonClone then
-	buttonClone:Destroy()
-end
-
-if hideClone then
-	hideClone:Destroy()
-end
-
-			local exitAnim = Instance.new("Animation")
-			exitAnim.AnimationId = "rbxassetid://10066064783"
-
-			local exitTrack = animator:LoadAnimation(exitAnim)
-			exitTrack.Priority = Enum.AnimationPriority.Action4
-			exitTrack:Play()
-			
-			local function restoreCollision()
-	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		return
-	end
-
-	task.spawn(function()
-		while true do
-			local touching = false
-
-			for _, part in ipairs(hrp:GetTouchingParts()) do
-				if part:IsDescendantOf(Model) then
-					touching = true
-					break
+	for _, v in ipairs(Model:GetDescendants()) do
+		if v:IsA("ProximityPrompt") then
+			v.Triggered:Connect(function(player)
+				if player ~= LocalPlayer then
+					return
 				end
-			end
 
-			if not touching then
-				break
-			end
+				local char = LocalPlayer.Character
+				if not char or claiming or char:GetAttribute("Hiding") then
+					return
+				end
 
-			task.wait()
-		end
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				local hrp = char:FindFirstChild("HumanoidRootPart")
+				if not hum or not hrp then
+					return
+				end
 
-		for _, obj in ipairs(Model:GetDescendants()) do
-			if obj:IsA("BasePart") then
-				obj.CanCollide = true
-				obj.CanTouch = true
-			end
-		end
-	end)
-end
+				-- Hỏi server trước khi cho trốn
+				claiming = true
+				v.Enabled = false
+				local spot = SpotKey(obj)
+				local result = Request("claim", spot)
+				claiming = false
 
-			repeat
-	task.wait()
-until exitTrack.Length > 0
+				if result == false then
+					v.Enabled = true
+					ShowOccupied()
+					return
+				end
 
-while exitTrack.IsPlaying do
-	task.wait()
+				if LocalPlayer.Character ~= char or hum.Health <= 0 or char:GetAttribute("Hiding") then
+					v.Enabled = true
+					task.spawn(Request, "release", spot)
+					return
+				end
 
-	if exitTrack.TimePosition >= exitTrack.Length - 0.01 then
-	exitTrack:Stop()
-	
-	char:SetAttribute("Hiding", nil)
+				char:SetAttribute("Hiding", true)
+				HoldSpot(obj, spot, char, hum)
 
-		local goal = hrp.CFrame + (hrp.CFrame.LookVector * 4.5)
+				hum.AutoRotate = false
 
-		local tween = TweenService:Create(
-			hrp,
-			TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-			{
-				CFrame = CFrame.new(goal.Position) * (hrp.CFrame - hrp.Position)
-			}
-		)
+				local head = char:WaitForChild("Head")
+				local cam = workspace.CurrentCamera
 
-		tween:Play()
-		tween.Completed:Wait()
-		
-		for _, obj in ipairs(char:GetDescendants()) do
-	if obj:IsA("BasePart") then
-		obj.CanCollide = true
-	end
-end
+				cam.CameraType = Enum.CameraType.Scriptable
 
-for _, obj in ipairs(Model:GetDescendants()) do
-	if obj:IsA("BasePart") then
-		obj.CanCollide = false
-		obj.CanTouch = true
-	end
-end
+				local camCon
+				camCon = RunService.RenderStepped:Connect(function()
+					if head.Parent then
+						cam.CFrame = head.CFrame
+					end
+				end)
 
-restoreCollision()
-
-		hrp.Anchored = true
-
-		exitTrack:Stop()
-		break
-	end
-end
-
-local finalCF = hrp.CFrame
-
-exitTrack:Destroy()
-exitAnim:Destroy()
-
-hrp.CFrame = finalCF
-task.wait()
-
-hrp.Anchored = false
-hrp.CFrame = finalCF
-task.wait()
-
-hrp.CFrame = finalCF
-
-hrp.Anchored = false
-
-if faceCon then
-	faceCon:Disconnect()
-	faceCon = nil
-end
-
-if camCon then
-	camCon:Disconnect()
-	camCon = nil
-end
-
-if lockCon then
-	lockCon:Disconnect()
-	lockCon = nil
-end
-
-lockCF = nil
-
-cam.CameraType = Enum.CameraType.Custom
-v.Enabled = true
-
-			break
-		end
-	end
-end)
-
-break
+				for _, part in ipairs(Model:GetDescendants()) do
+					if part:IsA("BasePart") then
+						part.CanCollide = false
 					end
 				end
+
+				for _, part in ipairs(char:GetDescendants()) do
+					if part:IsA("BasePart") then
+						part.CanCollide = false
+					end
+				end
+
+				hrp.Anchored = true
+
+				local cf, size = Model:GetBoundingBox()
+
+				local faceCon
+				faceCon = RunService.RenderStepped:Connect(function()
+					if hrp.Parent then
+						local pos = hrp.Position
+						local look = Model.PrimaryPart.CFrame.LookVector
+						hrp.CFrame = CFrame.lookAt(pos, pos + look)
+					end
+				end)
+
+				local look = -Model.PrimaryPart.CFrame.LookVector
+				local pos = cf.Position + Vector3.new(0, size.Y / 2 - 2, 0) + look * 1
+
+				hrp.CFrame = CFrame.lookAt(pos, pos + look)
+
+				TweenService:Create(
+					hrp,
+					TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+					{ CFrame = hrp.CFrame + Vector3.new(0, 3, 0) }
+				):Play()
+
+				task.wait(0.25)
+
+				local goal = hrp.CFrame - (Model.PrimaryPart.CFrame.LookVector * 2.3)
+
+				local tween = TweenService:Create(
+					hrp,
+					TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+					{ CFrame = goal }
+				)
+
+				tween:Play()
+				tween.Completed:Wait()
+
+				local po = hrp.Position
+				local loo = Model.PrimaryPart.CFrame.LookVector
+				hrp.CFrame = CFrame.lookAt(po, po + loo)
+
+				local animator = hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
+
+				local anim1 = Instance.new("Animation")
+				anim1.AnimationId = "rbxassetid://10065788495"
+
+				local track1 = animator:LoadAnimation(anim1)
+				track1.Priority = Enum.AnimationPriority.Action4
+				track1:Play()
+
+				local hideClone
+				local buttonClone
+				local exitRequested = false
+
+				track1.Ended:Connect(function()
+					for _, gui in ipairs(LocalPlayer.PlayerGui:GetDescendants()) do
+						if gui:IsA("ImageLabel") and gui.Name == "HideVignette" then
+							hideClone = gui:Clone()
+							hideClone.Name = "HideVignetteClone"
+							hideClone.ImageTransparency = 1
+							hideClone.Visible = true
+							hideClone.Parent = gui.Parent
+
+							TweenService:Create(
+								hideClone,
+								TweenInfo.new(0.5, Enum.EasingStyle.Linear),
+								{ ImageTransparency = 0 }
+							):Play()
+
+						elseif gui:IsA("ImageButton") and gui.Name == "ButtonUnhide" then
+							buttonClone = gui:Clone()
+							buttonClone.Name = "ButtonUnhideClone"
+
+							local originalPos = gui.Position
+
+							buttonClone.Visible = true
+							buttonClone.Position = originalPos - UDim2.new(0, 0, 2, 0)
+							buttonClone.Parent = gui.Parent
+
+							local slide = TweenService:Create(
+								buttonClone,
+								TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+								{ Position = originalPos }
+							)
+
+							slide:Play()
+
+							slide.Completed:Connect(function()
+								if buttonClone.Parent then
+									buttonClone.MouseButton1Click:Connect(function()
+										exitRequested = true
+									end)
+								end
+							end)
+						end
+					end
+				end)
+
+				repeat
+					task.wait()
+				until track1.Length > 0
+
+				local function restoreCollision()
+					local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+					if not root then
+						return
+					end
+
+					task.spawn(function()
+						while true do
+							local touching = false
+
+							for _, part in ipairs(root:GetTouchingParts()) do
+								if part:IsDescendantOf(Model) then
+									touching = true
+									break
+								end
+							end
+
+							if not touching then
+								break
+							end
+
+							task.wait()
+						end
+
+						for _, part in ipairs(Model:GetDescendants()) do
+							if part:IsA("BasePart") then
+								part.CanCollide = true
+								part.CanTouch = true
+							end
+						end
+					end)
+				end
+
+				local function exitHiding()
+					if buttonClone then
+						buttonClone:Destroy()
+					end
+
+					if hideClone then
+						hideClone:Destroy()
+					end
+
+					local exitAnim = Instance.new("Animation")
+					exitAnim.AnimationId = "rbxassetid://10066064783"
+
+					local exitTrack = animator:LoadAnimation(exitAnim)
+					exitTrack.Priority = Enum.AnimationPriority.Action4
+					exitTrack:Play()
+
+					repeat
+						task.wait()
+					until exitTrack.Length > 0
+
+					while exitTrack.IsPlaying do
+						task.wait()
+
+						if exitTrack.TimePosition >= exitTrack.Length - 0.01 then
+							exitTrack:Stop()
+
+							char:SetAttribute("Hiding", nil) -- HoldSpot sẽ tự nhả chỗ
+
+							local out = hrp.CFrame + (hrp.CFrame.LookVector * 4.5)
+
+							local leave = TweenService:Create(
+								hrp,
+								TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+								{ CFrame = CFrame.new(out.Position) * (hrp.CFrame - hrp.Position) }
+							)
+
+							leave:Play()
+							leave.Completed:Wait()
+
+							for _, part in ipairs(char:GetDescendants()) do
+								if part:IsA("BasePart") then
+									part.CanCollide = true
+								end
+							end
+
+							for _, part in ipairs(Model:GetDescendants()) do
+								if part:IsA("BasePart") then
+									part.CanCollide = false
+									part.CanTouch = true
+								end
+							end
+
+							restoreCollision()
+
+							hrp.Anchored = true
+							break
+						end
+					end
+
+					local finalCF = hrp.CFrame
+
+					exitTrack:Destroy()
+					exitAnim:Destroy()
+
+					hrp.CFrame = finalCF
+					task.wait()
+
+					hrp.Anchored = false
+					hrp.CFrame = finalCF
+					task.wait()
+
+					hrp.CFrame = finalCF
+					hrp.Anchored = false
+
+					if faceCon then
+						faceCon:Disconnect()
+						faceCon = nil
+					end
+
+					if camCon then
+						camCon:Disconnect()
+						camCon = nil
+					end
+
+					cam.CameraType = Enum.CameraType.Custom
+					v.Enabled = true
+				end
+
+				task.spawn(function()
+					while track1.IsPlaying do
+						task.wait()
+
+						if track1.TimePosition >= track1.Length - 0.01 then
+							track1:Stop()
+
+							local anim2 = Instance.new("Animation")
+							anim2.AnimationId = "rbxassetid://10065857481"
+
+							local track2 = animator:LoadAnimation(anim2)
+							track2.Priority = Enum.AnimationPriority.Action4
+							track2:Play()
+
+							anim1:Destroy()
+
+							task.spawn(function()
+								while track2.IsPlaying do
+									task.wait(0.1)
+
+									if hum.MoveDirection.Magnitude > 0 or exitRequested then
+										track2:Stop()
+										exitHiding()
+										break
+									end
+								end
+							end)
+
+							break
+						end
+					end
+				end)
 			end)
-		end)
+		end
 	end
-end
 end
 
 for _, obj in ipairs(CurrentRooms:GetDescendants()) do
