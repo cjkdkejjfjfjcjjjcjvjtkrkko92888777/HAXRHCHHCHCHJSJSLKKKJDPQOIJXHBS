@@ -472,7 +472,16 @@ local function CanBlaBoomPlay()
 	return not IsInStormRange(hrp)
 end
 
+local T0 -- mốc bắt đầu chung
+local BoomRng, FlickRng, LightRng, NeonRng
+
+local function WaitUntil(t)
+	local d = T0 + t - workspace:GetServerTimeNow()
+	if d > 0 then task.wait(d) end
+end
+
 task.spawn(function()
+while not T0 do task.wait() end
 	while not Shutdown do
 		local allowed = CanBlaBoomPlay()
 
@@ -512,7 +521,7 @@ BlaBoom.Volume = 0
 						end
 
 						BlaBoomPlaying = false
-						BlaBoomCooldown = math.random(20, 30)
+						BlaBoomCooldown = BoomRng:NextInteger(20, 30)
 						BlaBoomCooldownRunning = true
 					end)
 				end
@@ -532,14 +541,39 @@ repeat
 	task.wait()
 until theme
 
-local ThemeEndMode = math.random(1, 3)
-local ThemeSecondPlayed = false
-local ThemeShutdownScheduled = false
-
 if not theme.IsLoaded then
 	theme.Loaded:Wait()
 end
 
+local SERVER = "https://hc-sync.onrender.com"
+local HttpService = game:GetService("HttpService")
+
+local function GetSeed()
+	local url = SERVER .. "/m/sync?key=limbo&room=" .. HttpService:UrlEncode(game.JobId)
+		.. "&by=" .. LocalPlayer.UserId
+	for _ = 1, 3 do
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(game:HttpGet(url))
+		end)
+		if ok and data.seed then return data.seed end
+		task.wait(1)
+	end
+	warn("[Limbo] Không sync được, chạy riêng")
+	return math.random(1, 2147483000)
+end
+
+local Seed = GetSeed()
+BoomRng = Random.new(Seed + 1)
+FlickRng = Random.new(Seed + 2)
+LightRng = Random.new(Seed + 3)
+NeonRng = Random.new(Seed + 4)
+BlaBoomCooldown = BoomRng:NextInteger(20, 30)
+
+local ThemeEndMode = Random.new(Seed):NextInteger(1, 3)
+local ThemeSecondPlayed = false
+local ThemeShutdownScheduled = false
+
+T0 = workspace:GetServerTimeNow()
 theme:Play()
 
 local function TweenFade() 
@@ -801,30 +835,25 @@ local Shake = 0
 local MaxDist = 85
 	
 task.spawn(function()
-	while true do
-		task.wait(math.random(5, 10))
+	local t = 0
+	while not Shutdown do
+		t += FlickRng:NextInteger(5, 10)
+		WaitUntil(t)
+		if Shutdown then break end
 
 		Flickering = true
-		
 		for _, part in ipairs(workspace:GetChildren()) do
 			if part.Name == "StormPart" then
 				local sound = part:FindFirstChild("Storm")
-
-				if sound and not sound.IsPlaying then
-					sound:Play()
-				end
+				if sound and not sound.IsPlaying then sound:Play() end
 			end
 		end
 
-		task.wait(3.5)
-
+		WaitUntil(t + 3.5)
 		StopRequested = true
-
-		repeat
-			task.wait()
-		until not Flickering
-
+		repeat task.wait() until not Flickering or Shutdown
 		StopRequested = false
+		t += 4.6 -- 3.5s bão + khoảng 1.1s mờ dần
 	end
 end)
 
@@ -1144,8 +1173,10 @@ end
 InitializeRooms()
 
 task.spawn(function()
+		local t = 0
 	while not Shutdown do
-		task.wait(math.random(1, 3))
+		t += LightRng:NextInteger(1, 3)
+		WaitUntil(t)
 
 		if Shutdown then
 			break
@@ -1200,31 +1231,36 @@ task.spawn(function()
 end)
 
 task.spawn(function()
+	local t = 0
 	while not Shutdown do
-		task.wait(math.random(2,5))
+		t += NeonRng:NextInteger(2, 5)
+		WaitUntil(t)
+		if Shutdown then break end
 
-		if Shutdown then
-			break
+		-- sắp xếp theo vị trí để mọi client chọn cùng đèn
+		local sorted = {}
+		for _, p in ipairs(NeonParts) do
+			if p.Parent then table.insert(sorted, p) end
 		end
+		table.sort(sorted, function(a, b)
+			local x, y = a.Position, b.Position
+			if x.X ~= y.X then return x.X < y.X end
+			if x.Z ~= y.Z then return x.Z < y.Z end
+			return x.Y < y.Y
+		end)
 
 		local chosen = {}
-		local amount = math.random(2,4)
-
-		for i = 1, amount do
-			if Shutdown then
-				break
-			end
-
-			if #NeonParts > 0 then
-				local part = NeonParts[math.random(1,#NeonParts)]
-
-				if part and part.Parent then
-					table.insert(chosen, part)
-				end
+		for _ = 1, NeonRng:NextInteger(2, 4) do
+			if #sorted > 0 then
+				table.insert(chosen, {
+					sorted[NeonRng:NextInteger(1, #sorted)],
+					NeonRng:NextInteger(0, 10) / 100
+				})
 			end
 		end
 
-		for _, part in ipairs(chosen) do
+		for _, item in ipairs(chosen) do
+			local part, jitter = item[1], item[2]
 			task.spawn(function()
 				if Shutdown then
 					return
@@ -1233,7 +1269,7 @@ task.spawn(function()
 				if part and part.Parent then
 					local oldColor = part.Color
 
-					task.wait(math.random(0,10)/100)
+					task.wait(jitter)
 
 					if Shutdown then
 						if part.Parent then
