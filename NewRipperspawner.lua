@@ -208,6 +208,68 @@ local TweenService = {
 	end,
 }
 
+-- ===== SYNC NGẪU NHIÊN (https://hc-sync.onrender.com) =====
+local Sync = { SERVER = "https://hc-sync.onrender.com", TIMEOUT = 6 }
+do
+	local HttpService = game:GetService("HttpService")
+	local JOB = game.JobId ~= "" and game.JobId or "studio"
+
+	local function Hash(text)
+		local h = 7
+		for i = 1, #text do
+			h = (h * 31 + string.byte(text, i)) % 2147483647
+		end
+		return h
+	end
+
+	-- cùng seed + cùng nhãn => cùng kết quả trên mọi máy, không phụ thuộc thứ tự gọi
+	function Sync.Rng(seed, label)
+		return Random.new(((seed or Hash(JOB)) + Hash(label)) % 2147483647)
+	end
+
+	function Sync.PosKey(v)
+		return string.format("%.0f,%.0f,%.0f", v.X, v.Y, v.Z)
+	end
+
+	-- thứ tự GetChildren có thể khác nhau giữa các máy nên phải sắp xếp theo vị trí
+	function Sync.Sort(list)
+		table.sort(list, function(a, b)
+			local p, q = a:GetPivot().Position, b:GetPivot().Position
+			if p.X ~= q.X then return p.X < q.X end
+			if p.Y ~= q.Y then return p.Y < q.Y end
+			return p.Z < q.Z
+		end)
+		return list
+	end
+
+	-- lấy seed chung; server cũng thả mọi máy cùng lúc (~1.5s)
+	function Sync.Seed(key)
+		local url = Sync.SERVER .. "/m/sync?room=" .. HttpService:UrlEncode(JOB)
+			.. "&key=" .. HttpService:UrlEncode(key)
+			.. "&n=" .. HttpService:GenerateGUID(false)
+		local done, seed = false, nil
+
+		realTask.spawn(function()
+			local ok, data = pcall(function()
+				return HttpService:JSONDecode(game:HttpGet(url))
+			end)
+			if ok and type(data) == "table" then seed = data.seed end
+			done = true
+		end)
+
+		local start = os.clock()
+		while not done and os.clock() - start < Sync.TIMEOUT do
+			realTask.wait()
+		end
+
+		if not seed then
+			warn("[Sync] Không lấy được seed từ server, dùng seed dự phòng theo JobId")
+			seed = Hash(JOB .. "|" .. key)
+		end
+		return seed
+	end
+end
+
 local function GetGitSound(url, name)
 	if not isfile(name .. ".mp3") then
 		writefile(name .. ".mp3", game:HttpGet(url))
@@ -413,7 +475,7 @@ local function GetRoomAtPoint(vector3: Vector3): Model?
 	return nil
 end
 
-local function FixRoomLights(room: Model)
+local function FixRoomLights(room: Model, seed: number?)
 	local roomEntrance = room:FindFirstChild("RoomEntrance")
 	if not roomEntrance then return end
 	
@@ -432,9 +494,9 @@ local function FixRoomLights(room: Model)
 		end
 	end
 	
-	local random = Random.new(tick())
 	for _, v in next, stuff do
 		if v:GetAttribute("Shattered") then
+			local random = Sync.Rng(seed, "light|" .. Sync.PosKey(v:GetPivot().Position))
 			local r1 = random:NextInteger(-10, 10) / 50
 			local r2 = random:NextInteger(5, 20) / 100
 			
@@ -598,7 +660,7 @@ local function CrucifixEntity(entity: any, tool: Tool)
 	TweenService:Create(repentance.Crucifix.Light, TweenInfo.new(1), { Brightness = 0, Range = 0 }):Play()
 	
 	if not resist then
-		repentance.Crucifix.ExplodeParticle:Emit(math.random(20, 30))
+		repentance.Crucifix.ExplodeParticle:Emit(Sync.Rng(model:GetAttribute("SyncSeed"), "crucifix|" .. LatestRoom.Value):NextInteger(20, 30))
 		Modules.Main_Game.camShaker:ShakeOnce(7.5, 7.5, 0.25, 1.5)
 	else
 		model:SetAttribute("BeingBanished", false)
@@ -1229,7 +1291,7 @@ end)
 end
 
 
-local function FindRipperDoor(room)
+local function FindRipperDoor(room, seed)
 	if not room then return nil end
 
 	local list = {}
@@ -1246,7 +1308,8 @@ local function FindRipperDoor(room)
 end
 
 	if #list == 0 then return nil end
-	return list[math.random(1, #list)]
+	Sync.Sort(list)
+	return list[Sync.Rng(seed, "ripperdoor|" .. room.Name):NextInteger(1, #list)]
 end
 
 local function RipperHide(entity, door)
@@ -1337,23 +1400,35 @@ task.spawn(function()
 	local rooms = workspace:WaitForChild("CurrentRooms")
 local latest = game:GetService("ReplicatedStorage").GameData.LatestRoom
 
+local seed = model:GetAttribute("SyncSeed")
+local attempt = 0
 local room, doors
 repeat
 	room = rooms:FindFirstChild(tostring(latest.Value))
 	doors = {}
 
 	if room then
+		local found = {}
 		for _, v in ipairs(room:GetDescendants()) do
-	if v.Name == "BlockedDoorModel" and math.random(1, 100) <= 60 then
-		table.insert(doors, v)
-	end
-end
+			if v.Name == "BlockedDoorModel" then
+				table.insert(found, v)
+			end
+		end
+		if #found > 0 then
+			attempt += 1 -- chỉ tính lượt khi phòng đã có cửa
+			local rng = Sync.Rng(seed, "nextdoor|" .. room.Name .. "|" .. attempt)
+			for _, v in ipairs(Sync.Sort(found)) do
+				if rng:NextInteger(1, 100) <= 60 then
+					table.insert(doors, v)
+				end
+			end
+		end
 	end
 
 	task.wait(0.5)
 until #doors > 0
 
-local door = doors[math.random(1, #doors)]
+local door = doors[Sync.Rng(seed, "nextpick|" .. room.Name):NextInteger(1, #doors)]
 
 task.wait(1) 
 loadstring(game:HttpGet("https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Ripper"))()
@@ -1445,6 +1520,7 @@ do
 		if collision:GetAttribute("Shaken") then return end
 		collision:SetAttribute("Shaken", true)
 
+		local rng = Sync.Rng(collision:GetAttribute("SyncSeed"), "shake|" .. (collision:GetAttribute("SyncKey") or Sync.PosKey(collision.Position)))
 		local mass = collision.AssemblyMass
 		local force = mass * 5
 
@@ -1456,13 +1532,13 @@ do
 				if look.Magnitude > 0 then
 					look = look.Unit
 
-					local angle = math.rad(math.random(-60, 60))
+					local angle = math.rad(rng:NextInteger(-60, 60))
 					local direction = CFrame.fromAxisAngle(Vector3.yAxis, angle):VectorToWorldSpace(look)
 					direction = Vector3.new(direction.X, 0, direction.Z).Unit
 
 					collision:ApplyImpulse(direction * force)
 					collision:ApplyAngularImpulse(
-						Vector3.new(math.random(-1, 1), math.random(-1, 1), math.random(-1, 1)) * mass * 15
+						Vector3.new(rng:NextInteger(-1, 1), rng:NextInteger(-1, 1), rng:NextInteger(-1, 1)) * mass * 15
 					)
 				end
 				task.wait(0.03)
@@ -1551,7 +1627,7 @@ do
 		return collision
 	end
 
-	local function playFlingSound(position)
+	local function playFlingSound(position, seed)
 		local holder = Instance.new("Part")
 		holder.Name = "FlingSoundPart"
 		holder.Size = Vector3.new(0.2, 0.2, 0.2)
@@ -1564,7 +1640,7 @@ do
 		holder.Position = position
 		holder.Parent = workspace
 
-		local data = FLING_SOUNDS[math.random(1, #FLING_SOUNDS)]
+		local data = FLING_SOUNDS[Sync.Rng(seed, "flingsnd|" .. Sync.PosKey(position)):NextInteger(1, #FLING_SOUNDS)]
 
 		local sound = Instance.new("Sound")
 		sound.SoundId = "rbxassetid://" .. data.id
@@ -1593,7 +1669,7 @@ do
 		return false
 	end
 
-	local function flingModel(model)
+	local function flingModel(model, seed)
 		if isFlung(model) then return end
 		flungModels[model] = true
 		model:SetAttribute("EntityFlung", true) -- đánh dấu trước, chặn mọi lần sau
@@ -1608,7 +1684,10 @@ do
 
 		collision:SetAttribute("Picked", true) -- script fling stuff gốc cũng sẽ bỏ qua
 
-		playFlingSound(center)
+		collision:SetAttribute("SyncSeed", seed)
+		collision:SetAttribute("SyncKey", Sync.PosKey(center))
+
+		playFlingSound(center, seed)
 
 		if collision.Anchored then
 			collision.Anchored = false -- signal Anchored sẽ gọi shakeCollision
@@ -1723,7 +1802,7 @@ do
 					local target = resolveTarget(part)
 					if target and not isFlung(target) and (failed[target] or 0) < 3 then
 						if hasLineOfSight(origin, part, target, entityModel, hitbox) then
-							flingModel(target)
+							flingModel(target, entityModel:GetAttribute("SyncSeed"))
 						else
 							failed[target] = (failed[target] or 0) + 1
 						end
@@ -1770,6 +1849,10 @@ local hidingDoor
 
 	model:SetAttribute("Running", true)
 	model:SetAttribute("SpecialEntity", specialEntity)
+
+	local syncSeed = Sync.Seed("ripper-" .. (specialEntity and "hide-" or "run-") .. LatestRoom.Value)
+	model:SetAttribute("SyncSeed", syncSeed)
+	Cease.Gate()
 	self.ActiveEntities[#self.ActiveEntities + 1] = entity
 
 	local spawnPoint: BasePart? = nil
@@ -1800,7 +1883,13 @@ if hidingMode then
 end
 
 	if #doors > 0 then
-		local chosen = doors[math.random(1, #doors)]
+		table.sort(doors, function(a, b)
+			local p, q = a.col.Position, b.col.Position
+			if p.X ~= q.X then return p.X < q.X end
+			if p.Y ~= q.Y then return p.Y < q.Y end
+			return p.Z < q.Z
+		end)
+		local chosen = doors[Sync.Rng(syncSeed, "hidespawn|" .. room.Name):NextInteger(1, #doors)]
 hidingDoor = chosen.door
 hidingDoor:SetAttribute("BrokeAlready", true)
 		
@@ -1952,7 +2041,7 @@ end
 							if config.Lights.Shatter then
 								Modules.Module_Events.shatter(room)
 							elseif config.Lights.Repair then
-								FixRoomLights(room)
+								FixRoomLights(room, model:GetAttribute("SyncSeed"))
 							end
 						end
 					end
@@ -2028,7 +2117,7 @@ end
 	end
 
 	if #sounds > 0 then
-		sounds[math.random(1, #sounds)]:Play()
+		sounds[Sync.Rng(syncSeed, "dooropen"):NextInteger(1, #sounds)]:Play()
 	end
 	
 	task.spawn(function()
@@ -2156,7 +2245,7 @@ end
 				local room = GetRoomAtPoint(model:GetPivot().Position)
 
 				if room then
-					local door = FindRipperDoor(room)
+					local door = FindRipperDoor(room, model:GetAttribute("SyncSeed"))
 
 					if door then
 						ripperDoor = door
