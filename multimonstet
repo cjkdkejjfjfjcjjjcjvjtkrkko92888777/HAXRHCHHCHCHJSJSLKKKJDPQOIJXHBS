@@ -14,43 +14,72 @@ end
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local GameSeed = ReplicatedStorage
-	:WaitForChild("GameData")
-	:WaitForChild("GameSeed")
+-- ======================================================================
+-- SYNC QUA WEB (giống hcv5): server cấp seed + mốc bắt đầu chung theo JobId
+-- ======================================================================
+local HttpService = game:GetService("HttpService")
+local SERVER = "https://hc-sync.onrender.com/m"
 
-local Seed = tonumber(GameSeed.Value) or 0
-
---// SYNC RANDOM
-local SyncState = Seed % 2147483647
-
-if SyncState <= 0 then
-	SyncState += 2147483646
+local RunSeed, StartAt
+local ok, data = pcall(function()
+	return HttpService:JSONDecode(game:HttpGet(SERVER .. "/seed?key=multi&room=" .. game.JobId))
+end)
+if ok and type(data) == "table" and data.seed then
+	RunSeed, StartAt = data.seed, data.at
+else
+	warn("[Multi] Không lấy được seed từ web, dùng GameSeed: " .. tostring(data))
+	RunSeed = tonumber(ReplicatedStorage:WaitForChild("GameData"):WaitForChild("GameSeed").Value) or 0
 end
 
-local function SyncRandom()
-	SyncState = (SyncState * 16807) % 2147483647
-	return (SyncState - 1) / 2147483646
+-- mỗi chỗ random có 1 chuỗi riêng, thứ tự chạy giữa các luồng không làm lệch nhau
+local Streams = {}
+local function Stream(label)
+	if not Streams[label] then
+		local h = 5381
+		for i = 1, #label do
+			h = (h * 33 + string.byte(label, i)) % 2147483647
+		end
+		Streams[label] = Random.new((RunSeed + h) % 2147483647)
+	end
+	return Streams[label]
 end
 
-local function SyncRandomInt(Min, Max)
-	Min = math.floor(Min)
-	Max = math.floor(Max)
-
+local function SyncRandom(label, Min, Max)
+	if Min == nil then
+		return Stream(label):NextNumber()
+	end
+	if Max == nil then
+		Min, Max = 1, Min
+	end
+	Min, Max = math.floor(Min), math.floor(Max)
 	if Min > Max then
 		Min, Max = Max, Min
 	end
-
-	return math.floor(
-		SyncRandom() * (Max - Min + 1)
-	) + Min
+	return Stream(label):NextInteger(Min, Max)
 end
 
-local function SyncRandomNumber(Min, Max)
-	return Min + SyncRandom() * (Max - Min)
+-- tải module đã lưu vĩnh viễn trên server
+local Sources
+local bundleOk, bundleErr = pcall(function()
+	Sources = HttpService:JSONDecode(game:HttpGet(SERVER .. "/bundle"))
+end)
+if not bundleOk then
+	warn("[Multi] Không tải được bundle: " .. tostring(bundleErr))
+	Sources = {}
 end
 
-local function SyncWait(Min, Max)
-	task.wait(SyncRandomNumber(Min, Max))
+local function LoadModule(name)
+	local source = Sources[name] or game:HttpGet(SERVER .. "/get/" .. name)
+	local fn, err = loadstring(source, "=" .. name)
+	if not fn then
+		error("Failed to compile " .. name .. ": " .. tostring(err))
+	end
+	return fn
+end
+
+-- đợi tới mốc bắt đầu chung
+if StartAt then
+	task.wait(math.clamp(StartAt - workspace:GetServerTimeNow(), 0, 5))
 end
 
 local Sound = workspace:FindFirstChild("ThemebLla")
@@ -111,11 +140,11 @@ local function Blank()
 		return
 	end
 
-	local amount = math.min(SyncRandomInt(5, 10), #models)
+	local amount = math.min(SyncRandom("s1", 5, 10), #models)
 	local selected = {}
 
 	while #selected < amount do
-		local data = models[SyncRandomInt(1, #models)]
+		local data = models[SyncRandom("s2", 1, #models)]
 
 		if not table.find(selected, data) then
 			table.insert(selected, data)
@@ -175,56 +204,21 @@ end
 
 local ScriptCache = {}
 
-local function CacheScript(name, url)
-	local source = game:HttpGet(url)
-	local fn, err = loadstring(source)
+ScriptCache["3ARCHITECTS"] = LoadModule("3ARCHITECTS")
 
-	if not fn then
-		error("Failed to compile "..name..": "..tostring(err))
-	end
+ScriptCache["CeaseMimic"] = LoadModule("CeaseMimic")
 
-	ScriptCache[name] = fn
-end
+ScriptCache["RipperMimic"] = LoadModule("RipperMimic")
 
-CacheScript(
-	"3ARCHITECTS",
-	"https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/3ARCHITECTS"
-)
+ScriptCache["ReboundMimic"] = LoadModule("ReboundMimic")
 
-CacheScript(
-	"CeaseMimic",
-	"https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/CeaseMimic"
-)
+ScriptCache["HaltMimic"] = LoadModule("HaltMimic")
 
-CacheScript(
-	"RipperMimic",
-	"https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/RipperMimic"
-)
+ScriptCache["SilenceMimic"] = LoadModule("SilenceMimic")
 
-CacheScript(
-	"ReboundMimic",
-	"https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/ReboundMimic"
-)
+ScriptCache["DeerMimic"] = LoadModule("DeerMimic")
 
-CacheScript(
-	"HaltMimic",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Haltmimic"
-)
-
-CacheScript(
-	"SilenceMimic",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilenceMimic"
-)
-
-CacheScript(
-	"DeerMimic",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/deergodmimic"
-)
-
-CacheScript(
-	"reboundbla1",
-	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/reboundmimic1"
-)
+ScriptCache["reboundbla1"] = LoadModule("reboundbla1")
 
 local static = Instance.new("Sound") 
 static.Volume = 0.7
@@ -446,7 +440,7 @@ local function HaltMusic()
 			task.wait()
 		until not workspace:FindFirstChild("A60ButHalt", true)
 
-		task.wait(SyncRandomInt(6, 7))
+		task.wait(SyncRandom("s3", 6, 7))
 
 		if breaking2.Volume == 0 then
 			breaking2.Volume = Breaking2OriginalVolume
@@ -467,7 +461,7 @@ local function TriggerBreaking2()
 			breaking3:Stop()
 		end
 
-		task.wait(SyncRandomInt(8, 12))
+		task.wait(SyncRandom("s4", 8, 12))
 
 		if not HaltTriggered and breaking2.Parent then
 			breaking2.Volume = Breaking2OriginalVolume
@@ -556,7 +550,7 @@ local function renderArtifact(parent, spec)
 
 		local stroke = Instance.new("UIStroke")
 		stroke.Color = Color3.fromHSV(spec.hue, 1, 1)
-		stroke.Thickness = math.random(1, 2)
+		stroke.Thickness = SyncRandom("v1", 1, 2)
 		stroke.Transparency = 0.25
 		stroke.Parent = blockFrame
 
@@ -664,49 +658,49 @@ local function RenderAllArtifacts()
 end
 
 local function randomArtifactSpec()
-	local randType = math.random(1, 10)
-	local randHue = math.random()
+	local randType = SyncRandom("v2", 1, 10)
+	local randHue = SyncRandom("v3")
 
 	if randType <= 4 then
 		return {
 			t = "bar",
-			y = math.random(),
-			h = math.random(2, 6),
-			tr = math.random(0, 20) / 100,
-			r = math.random(1, 10) == 1 and 0.4 or 0,
+			y = SyncRandom("v4"),
+			h = SyncRandom("v5", 2, 6),
+			tr = SyncRandom("v6", 0, 20) / 100,
+			r = SyncRandom("v7", 1, 10) == 1 and 0.4 or 0,
 			hue = randHue,
-			fr = math.random(1, 2)
+			fr = SyncRandom("v8", 1, 2)
 		}
 
 	elseif randType <= 7 then
 		return {
 			t = "brightline",
-			y = math.random(),
-			h = math.random(1, 3),
-			tr = math.random(10, 35) / 100,
+			y = SyncRandom("v9"),
+			h = SyncRandom("v10", 1, 3),
+			tr = SyncRandom("v11", 10, 35) / 100,
 			hue = randHue,
-			hue2 = (randHue + math.random(25, 60) / 100) % 1
+			hue2 = (randHue + SyncRandom("v12", 25, 60) / 100) % 1
 		}
 
 	elseif randType <= 9 then
 		return {
 			t = "strip",
-			x = math.random(0, 60) / 100,
-			y = math.random(),
-			w = math.random(25, 65) / 100,
-			h = math.random(8, 24),
-			tr = math.random(5, 30) / 100,
+			x = SyncRandom("v13", 0, 60) / 100,
+			y = SyncRandom("v14"),
+			w = SyncRandom("v15", 25, 65) / 100,
+			h = SyncRandom("v16", 8, 24),
+			tr = SyncRandom("v17", 5, 30) / 100,
 			hue = randHue
 		}
 
 	else
 		return {
 			t = "block",
-			x = math.random(0, 90) / 100,
-			y = math.random(),
-			w = math.random(30, 90),
-			h = math.random(20, 60),
-			tr = math.random(0, 20) / 100,
+			x = SyncRandom("v18", 0, 90) / 100,
+			y = SyncRandom("v19"),
+			w = SyncRandom("v20", 30, 90),
+			h = SyncRandom("v21", 20, 60),
+			tr = SyncRandom("v22", 0, 20) / 100,
 			hue = randHue
 		}
 	end
@@ -773,7 +767,7 @@ end
 task.spawn(function()
 	while not stop do
 		AddArtifacts(1)
-		task.wait(math.random(10, 15))
+		task.wait(SyncRandom("v23", 10, 15))
 	end
 end)
 
@@ -838,14 +832,14 @@ Caption = function(text, duration)
 	end)
 end
 
-if SyncRandomInt(1, 2) == 1 then
+if SyncRandom("s5", 1, 2) == 1 then
 task.spawn(function()
 	AddArtifacts(5)
 end)
 
 ---====== Load spawner ======---
 
-local Spawner = loadstring(game:HttpGet("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/a60spanwritsslf"))()
+local Spawner = LoadModule("a60spanwritsslf")()
 
 ---====== Create entity ======---
 
@@ -918,7 +912,7 @@ entity:SetCallback("OnStartMoving", function()
     
     task.spawn(function() 
     
-	loadstring(game:HttpGet("https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Flingingstuff"))() 
+	LoadModule("Flingingstuff")() 
 	end) 
 end)
 
@@ -1117,7 +1111,7 @@ for _, Obj in ipairs(CurrentRooms:GetDescendants()) do
 	end
 end
 		
-		if SyncRandomInt(1, 2) == 1 then
+		if SyncRandom("s6", 1, 2) == 1 then
 		Caption("nice to see you again, old friend.", 3)
 		else
 		Caption("don't fail this time.", 3)
@@ -1148,12 +1142,12 @@ local RandomCaptions = {
 
 -- Random thứ tự 2 nhóm caption
 for i = #MimicCaptions, 2, -1 do
-	local j = SyncRandomInt(1, i)
+	local j = SyncRandom("s7", 1, i)
 	MimicCaptions[i], MimicCaptions[j] = MimicCaptions[j], MimicCaptions[i]
 end
 
 for i = #RandomCaptions, 2, -1 do
-	local j = SyncRandomInt(1, i)
+	local j = SyncRandom("s8", 1, i)
 	RandomCaptions[i], RandomCaptions[j] = RandomCaptions[j], RandomCaptions[i]
 end
 
@@ -1180,7 +1174,7 @@ end
 
 task.spawn(function()
 	while RandomCaptionIndex <= #RandomCaptions do
-		task.wait(SyncRandomInt(15, 25))
+		task.wait(SyncRandom("s9", 15, 25))
 
 		if RandomCaptionIndex <= #RandomCaptions then
 			TriggerRandomCaption()
@@ -1195,7 +1189,7 @@ game.ReplicatedStorage.GameData.LatestRoom.Changed:Wait()
 -- RANDOM INITIAL MIMIC SEQUENCE
 --==================================================
 
-local InitialAmount = SyncRandomInt(4, 5)
+local InitialAmount = SyncRandom("s10", 4, 5)
 
 local FirstTwoScripts = {
 	"CeaseMimic",
@@ -1213,7 +1207,7 @@ local SelectedInitialScripts = {}
 
 -- Spawn 1 và 2: chỉ Cease / Ripper, không lặp
 for i = 1, math.min(2, InitialAmount) do
-	local index = SyncRandomInt(1, #FirstTwoScripts)
+	local index = SyncRandom("s11", 1, #FirstTwoScripts)
 	local selected = table.remove(FirstTwoScripts, index)
 
 	table.insert(SelectedInitialScripts, selected)
@@ -1222,7 +1216,7 @@ end
 -- Spawn 3 trở đi: chỉ Silence / Deer / Rebound / Halt
 for i = 3, InitialAmount do
 	if #LaterScripts > 0 then
-		local index = SyncRandomInt(1, #LaterScripts)
+		local index = SyncRandom("s12", 1, #LaterScripts)
 		local selected = table.remove(LaterScripts, index)
 
 		table.insert(SelectedInitialScripts, selected)
@@ -1312,7 +1306,7 @@ local function RunInitialMimic(name)
 		ScriptCache["SilenceMimic"]()
 		
 		task.spawn(function()
-	if SyncRandomInt(1, 2) == 1 then
+	if SyncRandom("s13", 1, 2) == 1 then
 		task.wait(7)
 		breaking2.Volume = Breaking2OriginalVolume
 		breaking2:Play()
@@ -1457,7 +1451,7 @@ task.spawn(function()
 	
 	---====== Load spawner ======---
 
-local Spawner = loadstring(game:HttpGet("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/a60spanwritsslf"))()
+local Spawner = LoadModule("a60spanwritsslf")()
 
 ---====== Create entity ======---
 
@@ -1525,7 +1519,7 @@ entity:SetCallback("OnStartMoving", function()
     
     task.spawn(function() 
     
-	loadstring(game:HttpGet("https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Flingingstuff"))() 
+	LoadModule("Flingingstuff")() 
 	end) 
 end)
 
@@ -1938,20 +1932,20 @@ local almost =
 			local TitleHeight =
 				math.max(Title.AbsoluteSize.Y, 20)
 
-			local Width = math.random(20, 80)
-local Height = math.random(20, 80)
+			local Width = SyncRandom("v24", 20, 80)
+local Height = SyncRandom("v25", 20, 80)
 
 			Frame.Size = UDim2.fromOffset(
 				Width,
 				Height
 			)
 
-			local X = math.random(
+			local X = SyncRandom("v26", 
 				-math.floor(TitleWidth * 0.4),
 				math.floor(TitleWidth * 1.1)
 			)
 
-			local Y = math.random(
+			local Y = SyncRandom("v27", 
 				-math.floor(TitleHeight * 0.8),
 				math.floor(TitleHeight * 0.8)
 			)
@@ -2006,14 +2000,14 @@ local Height = math.random(20, 80)
 		while Glitching and Achievement.Parent do
 			if #CurrentCharacters > 0 then
 				local Index =
-					math.random(1, #CurrentCharacters)
+					SyncRandom("v28", 1, #CurrentCharacters)
 
 				local OriginalCharacter =
 					OriginalCharacters[Index]
 
 				if OriginalCharacter ~= " " then
 					local GlitchCharacter =
-						math.random(1, 2) == 1
+						SyncRandom("v29", 1, 2) == 1
 						and "☐"
 						or "⌷"
 
@@ -2185,16 +2179,11 @@ local SpamWaitModels = {
 	DeerMimic = "A60ButDeer"
 }
 
-for name, fn in pairs(ScriptCache) do
-	if name ~= "ReboundMimic"
-		and name ~= "3ARCHITECTS"
-		and name ~= "HaltMimic" then
-
-		table.insert(RandomScripts, {
-			Name = name,
-			Function = fn
-		})
-	end
+for _, name in ipairs({"CeaseMimic", "DeerMimic", "RipperMimic", "SilenceMimic", "reboundbla1"}) do
+	table.insert(RandomScripts, {
+		Name = name,
+		Function = ScriptCache[name]
+	})
 end
 
 getgenv().RipperMimi = true
@@ -2218,7 +2207,7 @@ end
 task.spawn(function()
 	while getgenv().spam do
 	
-		task.wait(SyncRandomInt(11, 15))
+		task.wait(SyncRandom("s14", 11, 15))
 
 if not getgenv().spam then return end
 		
@@ -2226,7 +2215,8 @@ if not getgenv().spam then return end
 		if #RandomScripts > 0 then
 			breaking5:Play()
 
-			local index = SyncRandomInt(1, #RandomScripts)
+			table.sort(RandomScripts, function(x, y) return x.Name < y.Name end)
+			local index = SyncRandom("s15", 1, #RandomScripts)
 			local selected = table.remove(RandomScripts, index)
 
 			task.spawn(function()
