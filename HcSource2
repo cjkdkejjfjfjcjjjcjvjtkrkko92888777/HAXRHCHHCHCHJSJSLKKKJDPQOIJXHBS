@@ -175,7 +175,7 @@ end)
 
 -- ======================================================================
 -- TORMENT / RUPTURE: bật bằng getgenv().TormentDah / getgenv().RuptureDah
--- chờ 250-300s -> gọi module -> cooldown 30s -> lặp lại
+-- chờ Min-Max giây -> gọi module -> cooldown 30s -> lặp lại
 -- ======================================================================
 local DAH_BASE = "https://raw.githubusercontent.com/cjkdkejjfjfjcjjjcjvjtkrkko92888777/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/"
 
@@ -209,11 +209,11 @@ function findSpawnOriginal()]]
 end
 
 local DahEntities = {
-	{ Seen = 0, Flag = "TormentDah", Url = DAH_BASE .. "Torment.lua", Patch = patchTorment },
-	{ Seen = 0, Flag = "RuptureDah", Url = DAH_BASE .. "Rupture.lua" },
+	{ Seen = 0, Flag = "TormentDah", Min = 250, Max = 300, Url = DAH_BASE .. "Torment.lua", Patch = patchTorment },
+	{ Seen = 0, Flag = "RuptureDah", Min = 130, Max = 230, Url = DAH_BASE .. "Rupture.lua" },
 }
 
--- đợi t giây; multi / FrostbiteHere bật thì đếm lại 300s. Trả về false nếu cờ bị tắt
+-- đợi t giây; multi / FrostbiteHere bật thì đếm lại mức Max. Trả về false nếu cờ bị tắt
 local function waitWithFlag(entity, t)
 	local elapsed = 0
 	while elapsed < t do
@@ -221,7 +221,7 @@ local function waitWithFlag(entity, t)
 		if getgenv()[entity.Flag] ~= true then return false end
 		if entity.Seen ~= LastPausedAt then
 			entity.Seen = LastPausedAt
-			elapsed, t = 0, 300
+			elapsed, t = 0, entity.Max
 		end
 		elapsed += task.wait(0.25)
 	end
@@ -235,7 +235,7 @@ for _, entity in ipairs(DahEntities) do
 		while true do
 			if getgenv()[entity.Flag] ~= true then
 				task.wait(1)
-			elseif waitWithFlag(entity, math.random(250, 300)) then
+			elseif waitWithFlag(entity, math.random(entity.Min, entity.Max)) then
 				run(entity.Url, entity.Patch)
 				task.wait(30) -- cooldown trước khi reset vòng lặp
 			end
@@ -316,7 +316,7 @@ local waitDoorEntities = {
 -- sau khi đã qua đủ 1 chu kỳ (giây) của entity đó
 local FULL_TIMER = {
 	shocker = 35, deergod = 300, ripper = 130, silence = 220, rebound = 185,
-	frostbite = 10, cease = 110, rupture = 300, torment = 300,
+	frostbite = 10, cease = 110, rupture = 230, torment = 300,
 }
 
 local function isBlocked(event)
