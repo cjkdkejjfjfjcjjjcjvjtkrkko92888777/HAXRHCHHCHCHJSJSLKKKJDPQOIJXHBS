@@ -69,6 +69,7 @@ task.spawn(function()
 	local epoch, after = nil, 0
 	while true do
 		local data = Get("poll?after=" .. after)
+		local ok = data ~= nil
 		if data then
 			if epoch ~= data.epoch then
 				local restarted = epoch ~= nil
@@ -88,7 +89,12 @@ task.spawn(function()
 				end
 			end
 		end
-		task.wait(1)
+		-- thành công thì hỏi lại ngay (server tự giữ request), lỗi thì nghỉ 1s
+		if ok then
+			task.wait()
+		else
+			task.wait(1)
+		end
 	end
 end)
 
