@@ -286,13 +286,13 @@ LordPitch.Parent = Lord
 
 local wallDetectorCount = 0
 
-local function ChangeLordSound()
+local function ChangeLordSound(rng)
 	if not Lord and paused then
 		return
 	end
 
-	local pitch = math.random(30, 100) / 100
-	local playbackSpeed = math.random(30, 90) / 100
+	local pitch = rng:NextInteger(30, 100) / 100
+	local playbackSpeed = rng:NextInteger(30, 90) / 100
 
 Lord.Volume = 0
 	Lord:Pause()
@@ -369,6 +369,46 @@ local Deerlord = LoadModel(
 local s = Deerlord
 s.Parent = workspace
 s.Name = "DeerGod" 
+
+---====== SYNC (hc-sync.onrender.com) ======---
+local HttpService = game:GetService("HttpService")
+local SERVER = "https://hc-sync.onrender.com"
+local JOB = game.JobId ~= "" and game.JobId or "studio"
+local NET_ROOM = JOB .. "|deer"
+local NET_TOKEN = HttpService:GenerateGUID(false):sub(1, 8)
+
+local function Get(path, params)
+	local url = SERVER .. path .. "?n=" .. HttpService:GenerateGUID(false)
+	for k, v in params do
+		url ..= "&" .. k .. "=" .. HttpService:UrlEncode(tostring(v))
+	end
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(game:HttpGet(url))
+	end)
+	return ok and data or nil
+end
+
+local startRoom = lastroom.Value
+local sync = Get("/m/sync", {room = JOB, key = "deer-" .. startRoom, by = Players.LocalPlayer.UserId})
+if not sync or not sync.seed then
+	warn("[Sync] Không kết nối được server, chạy riêng trên máy này")
+	sync = {seed = math.random(1, 2147483000), by = Players.LocalPlayer.UserId}
+end
+
+local T0 = os.clock()
+local seed = sync.seed
+local targetId = sync.by -- mục tiêu đầu tiên: người gọi server trước nhất
+local netId = "d" .. startRoom .. "-" .. seed
+
+local function WaitUntil(offset)
+	local left = T0 + offset - os.clock()
+	if left > 0 then task.wait(left) end
+end
+
+local function NetSend(spot, arg)
+	task.spawn(Get, "/m/door/set", {room = NET_ROOM, token = NET_TOKEN, spot = netId .. "|" .. spot, state = "open", arg = arg or 0})
+end
+
 
 
 Teleport.Parent = s.RushNew
@@ -478,136 +518,62 @@ task.spawn(function()
 	end
 end)
 
-local function CreateWallDetector()
-if paused then return end
-	local currentCharacter = player.Character
-	if not currentCharacter or not currentCharacter.Parent then
-		return
-	end
-
-	local currentHrp = currentCharacter:FindFirstChild("HumanoidRootPart")
-	if not currentHrp then
-		return
-	end
-
-	local hitboxSize = Vector3.new(40, 40, 40)
-
+-- Chỉ máy của mục tiêu tìm tường, sau đó gửi kết quả cho mọi người
+local function FindWall(targetHrp, rng)
 	local overlapParams = OverlapParams.new()
 	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-	overlapParams.FilterDescendantsInstances = {currentCharacter}
-	overlapParams.MaxParts = 0
+	overlapParams.FilterDescendantsInstances = {targetHrp.Parent, s}
 
-	local closestWall
+	local look = targetHrp.CFrame.LookVector * Vector3.new(1, 0, 1)
+	look = look.Magnitude > 0 and look.Unit or Vector3.new(0, 0, -1)
 
-	while wallDetectorRunning and death and not closestWall do
-		if not currentHrp or not currentHrp.Parent then
-			break
-		end
-
-		local parts = workspace:GetPartBoundsInBox(
-			currentHrp.CFrame,
-			hitboxSize,
-			overlapParams
-		)
-
-		local walls = {}
-
-		local look = Vector3.new(
-			currentHrp.CFrame.LookVector.X,
-			0,
-			currentHrp.CFrame.LookVector.Z
-		)
-
-		if look.Magnitude > 0 then
-			look = look.Unit
-		else
-			look = Vector3.new(0, 0, -1)
-		end
-
-		for _, v in ipairs(parts) do
-			if v:IsA("BasePart") and v.Name == "Wall" then
-				local direction = Vector3.new(
-					v.Position.X - currentHrp.Position.X,
-					0,
-					v.Position.Z - currentHrp.Position.Z
-				)
-
-				if direction.Magnitude > 0 then
-					direction = direction.Unit
-
-					if look:Dot(direction) <= 0.01 then
-						table.insert(walls, v)
-					end
-				end
+	local walls = {}
+	for _, v in ipairs(workspace:GetPartBoundsInBox(targetHrp.CFrame, Vector3.new(40, 40, 40), overlapParams)) do
+		if v.Name == "Wall" then
+			local direction = (v.Position - targetHrp.Position) * Vector3.new(1, 0, 1)
+			if direction.Magnitude > 0 and look:Dot(direction.Unit) <= 0.01 then
+				table.insert(walls, v)
 			end
 		end
-
-		if #walls > 0 then
-			closestWall = walls[math.random(1, #walls)]
-		else
-			task.wait(0.1)
-		end
 	end
+	if #walls == 0 then return nil end
 
-task.spawn(function() 
-RedFlashShake()
-end) 
-
-Teleport:Play() 
-
-		if not closestWall or not closestWall.Parent then
-		return
-	end
-
-if not idk then
-	task.spawn(function()
-		BoostShake()
+	table.sort(walls, function(a, b)
+		if a.Position.X ~= b.Position.X then return a.Position.X < b.Position.X end
+		return a.Position.Z < b.Position.Z
 	end)
+	local wall = walls[rng:NextInteger(1, #walls)]
 
-	idk = true
-end
-
-task.spawn(function()
-	ChangeLordSound()
-end)
-
-	local wallSize = closestWall.Size
-	local wallCF = closestWall.CFrame
-
-	local height = 15
-	local length = 5
-	local thickness = math.min(wallSize.X, wallSize.Z)
-
+	local size, cf = wall.Size, wall.CFrame
 	local lowestY = math.huge
-
 	for x = -1, 1, 2 do
 		for y = -1, 1, 2 do
 			for z = -1, 1, 2 do
-				local corner = wallCF:PointToWorldSpace(Vector3.new(
-					wallSize.X / 2 * x,
-					wallSize.Y / 2 * y,
-					wallSize.Z / 2 * z
-				))
-
-				lowestY = math.min(lowestY, corner.Y)
+				lowestY = math.min(lowestY, cf:PointToWorldSpace(Vector3.new(size.X / 2 * x, size.Y / 2 * y, size.Z / 2 * z)).Y)
 			end
 		end
 	end
 
-	local wallLook = Vector3.new(
-		wallCF.LookVector.X,
-		0,
-		wallCF.LookVector.Z
-	)
+	local yaw = math.atan2(-cf.LookVector.X, -cf.LookVector.Z)
+	return string.format("%.2f,%.2f,%.2f,%.4f,%.2f", wall.Position.X, lowestY - 1.5 + 15 / 2, wall.Position.Z, yaw, math.min(size.X, size.Z))
+end
 
-	if wallLook.Magnitude > 0 then
-		wallLook = wallLook.Unit
-	else
-		wallLook = Vector3.new(0, 0, -1)
+local function RunPortal(k, data)
+	local n = string.split(data, ",")
+	local position = Vector3.new(tonumber(n[1]), tonumber(n[2]), tonumber(n[3]))
+	local yaw, thickness = tonumber(n[4]), tonumber(n[5])
+	local height, length = 15, 5
+	chasing = false
+
+	task.spawn(RedFlashShake)
+	Teleport:Play()
+
+	if not idk then
+		idk = true
+		task.spawn(BoostShake)
 	end
 
-	local bottomOffset = 1.5
-	local centerY = lowestY - bottomOffset + height / 2
+	task.spawn(ChangeLordSound, Random.new(seed + k))
 
 	local part = Instance.new("Part")
 	part.Name = "WallDetector"
@@ -619,16 +585,7 @@ end)
 	part.Transparency = 0
 	part.Color = Color3.fromRGB(0, 0, 0)
 
-	local position = Vector3.new(
-		closestWall.Position.X,
-		centerY,
-		closestWall.Position.Z
-	)
-
-	part.CFrame = CFrame.lookAt(
-		position,
-		position + wallLook
-	)
+	part.CFrame = CFrame.new(position) * CFrame.Angles(0, yaw, 0)
 
 	part.Parent = workspace
 
@@ -642,9 +599,6 @@ end)
 	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	highlight.Parent = part
 
-	-- Tắt chasing
-	-- Tắt chasing
-chasing = false
 
 -- Dịch chuyển entity tới WallDetector, thấp hơn 1 stud
 if s and s.Parent then
@@ -754,17 +708,137 @@ elseif hrp then
 	s:PivotTo(hrp.CFrame * CFrame.new(0, 0, 100))
 end
 
+-- Hitbox tàng hình 30x30x30 weld vào model
+local hitbox = Instance.new("Part")
+hitbox.Name = "ChaseHitbox"
+hitbox.Size = Vector3.new(30, 30, 30)
+hitbox.Transparency = 1
+hitbox.CanCollide = false
+hitbox.CanQuery = false
+hitbox.Massless = true
+hitbox.Anchored = false
+hitbox.CFrame = entity.CFrame
+local weld = Instance.new("WeldConstraint")
+weld.Part0 = entity
+weld.Part1 = hitbox
+weld.Parent = hitbox
+hitbox.Parent = s
+
+local origin = entity.Position
+local netPos, netPosTime = nil, 0
+
+local function TargetHrp()
+	local target = Players:GetPlayerByUserId(targetId)
+	local char = target and target.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		return char:FindFirstChild("HumanoidRootPart")
+	end
+	return nil
+end
+
+-- Vị trí được nén thành 1 số (3 x 17 bit, chính xác 0.2 stud)
+local function Pack(v)
+	local d = (v - origin) * 5
+	local function c(a) return math.clamp(math.floor(a + 0.5) + 65536, 0, 131071) end
+	return string.format("%.0f", c(d.X) * 17179869184 + c(d.Y) * 131072 + c(d.Z))
+end
+
+local function Unpack(n)
+	local x = math.floor(n / 17179869184)
+	local y = math.floor(n / 131072) % 131072
+	local z = n % 131072
+	return origin + Vector3.new(x - 65536, y - 65536, z - 65536) / 5
+end
+
+-- Nhận sự kiện. Token "L" khác token gửi nên nhận cả sự kiện của chính mình:
+-- mọi máy đều theo đúng thứ tự của server
 task.spawn(function()
+	local after, epoch = 0, nil
+	while death do
+		local data = Get("/m/door/poll", {room = NET_ROOM, token = NET_TOKEN .. "L", after = after})
+		if not data then
+			task.wait(1)
+			continue
+		end
+		if epoch and data.epoch ~= epoch then
+			epoch, after = data.epoch, 0
+			continue
+		end
+		epoch, after = data.epoch, data.seq
+
+		for _, e in data.items do
+			local p = string.split(e.spot, "|")
+			if p[1] ~= netId or not death then continue end
+
+			if p[2] == "target" then
+				targetId = e.arg
+				netPos = nil
+			elseif p[2] == "pos" and targetId ~= player.UserId then
+				netPos, netPosTime = Unpack(e.arg), os.clock()
+			elseif p[2] == "wall" and not paused then
+				task.spawn(RunPortal, tonumber(p[3]), p[4])
+			end
+		end
+	end
+end)
+
+-- Máy của mình chạm hitbox => xin làm mục tiêu
+task.spawn(function()
+	local wasInside, lastSend = false, 0
+	while death and hitbox.Parent do
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local inside = false
+		if hum and hum.Health > 0 then
+			local params = OverlapParams.new()
+			params.FilterType = Enum.RaycastFilterType.Include
+			params.FilterDescendantsInstances = {char}
+			inside = #workspace:GetPartsInPart(hitbox, params) > 0
+		end
+
+		if inside and targetId ~= player.UserId and (not wasInside or not TargetHrp()) and os.clock() - lastSend > 0.5 then
+			lastSend = os.clock()
+			NetSend("target", player.UserId)
+		end
+		wasInside = inside
+		task.wait(0.1)
+	end
+end)
+
+-- Máy của mục tiêu làm chuẩn vị trí cho mọi người
+task.spawn(function()
+	while death and s.Parent do
+		if targetId == player.UserId and chasing and not paused then
+			NetSend("pos", Pack(entity.Position))
+		end
+		task.wait(0.25)
+	end
+end)
+
+task.spawn(function()
+	local rng = Random.new(seed)
+	local at, k = 0, 0
 	while wallDetectorRunning and death and s and s.Parent do
-		task.wait(math.random(15, 20))
+		k += 1
+		at += rng:NextInteger(15, 20)
+		WaitUntil(at)
+		if not wallDetectorRunning or not death or not s.Parent then break end
 
-		if not wallDetectorRunning or not death or not s or not s.Parent then
-			break
+		if not paused and targetId == player.UserId then
+			local pick = Random.new(seed + k * 1000)
+			for _ = 1, 50 do
+				local hrpNow = TargetHrp()
+				if not hrpNow or targetId ~= player.UserId then break end
+				local data = FindWall(hrpNow, pick)
+				if data then
+					NetSend("wall|" .. k .. "|" .. data)
+					break
+				end
+				task.wait(0.1)
+			end
 		end
-
-		if not paused then
-			CreateWallDetector()
-		end
+		at += 5 -- thời gian portal chạy
 	end
 end)
 
@@ -775,12 +849,16 @@ local function followPlayer(dt)
 	return
 end
 
-	local currentHrp = Character:FindFirstChild("HumanoidRootPart")
+	local currentHrp = TargetHrp()
 	if not currentHrp or not entity then
 		return
 	end
 
 	local currentPos = entity.Position
+	-- kéo về vị trí chuẩn của máy mục tiêu
+	if netPos and targetId ~= player.UserId and os.clock() - netPosTime < 1 then
+		currentPos = currentPos:Lerp(netPos, math.min(dt * 4, 1))
+	end
 	local targetPos = currentHrp.Position
 	local distance = (targetPos - currentPos).Magnitude
 
@@ -898,19 +976,13 @@ task.spawn(function()
 	"rbxassetid://15813726463",	"rbxassetid://15813726313" }
 	
 	while shuold and screenGui and screenGui.Parent do
-	if paused then
-		task.wait(0.1)
-		continue
-	end
-	
-		for _, img in ipairs(jumpscareImages) do
-			if not shuold or not screenGui.Parent then break end
-if paused then break end
-
-			imageLabel.Image = img
-			imageLabel.ImageTransparency = math.random(80, 100) / 100
-			task.wait(0.06)
+		if not paused then
+			-- khung hình tính theo thời gian chung nên mọi máy giống nhau
+			local step = math.floor((os.clock() - T0) / 0.06)
+			imageLabel.Image = jumpscareImages[step % #jumpscareImages + 1]
+			imageLabel.ImageTransparency = Random.new(seed + step):NextInteger(80, 100) / 100
 		end
+		task.wait()
 	end
 end)
 
@@ -922,13 +994,15 @@ task.spawn(function()
 	{text = "\"Your flesh will sustain my children. \"", sound = "rbxassetid://6250816544"}
 }
 
+	local rng = Random.new(seed + 1)
+	local at = 0
 	while shuold do
-	task.wait(math.random(7, 10))
+	at += rng:NextInteger(7, 10)
+	local chosen = dialogs[rng:NextInteger(1, #dialogs)]
+	WaitUntil(at)
 
 	if not shuold then break end
 	if paused then continue end
-
-		local chosen = dialogs[math.random(#dialogs)]
 
 		if caption then
 			caption.TextTransparency = 0
@@ -936,6 +1010,7 @@ task.spawn(function()
 			caption.Text = chosen.text
 			
 			task.wait(2)
+			at += 2
 			
 			local info = TweenInfo.new(2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
 	local tween = TweenService:Create(caption, info, {TextTransparency = 1})
@@ -946,9 +1021,9 @@ end)
 
 -- Vòng lặp thoại và tiếng kêu của Monster
 
-local roomCount = Random.new():NextInteger(5, 9)
+local roomCount = Random.new(seed + 2):NextInteger(5, 9)
 
-for i = 1, roomCount do
+while lastroom.Value < startRoom + roomCount do
 	lastroom.Changed:Wait()
 end
 
