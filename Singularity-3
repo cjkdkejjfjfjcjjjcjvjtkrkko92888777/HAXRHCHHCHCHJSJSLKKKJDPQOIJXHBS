@@ -238,6 +238,44 @@ end
 
 
 ----------------------------------------------------------------
+-- RANDOM DÙNG CHUNG (seed từ server, long polling)
+----------------------------------------------------------------
+local function SharedSeed(key)
+	local HttpService = game:GetService("HttpService")
+	local seed, done = nil, false
+	task.spawn(function()
+		pcall(function()
+			local url = "https://hc-sync.onrender.com/m/sync?room="
+				.. HttpService:UrlEncode(game.JobId ~= "" and game.JobId or "studio")
+				.. "&key=" .. HttpService:UrlEncode(key)
+				.. "&n=" .. tostring(os.clock())
+			seed = HttpService:JSONDecode(game:HttpGet(url)).seed
+		end)
+		done = true
+	end)
+	local start = os.clock()
+	while not done and os.clock() - start < 8 do task.wait() end
+	return seed or math.random(1, 2147483646) -- server lỗi: random riêng
+end
+
+-- Chọn theo vị trí, không phụ thuộc thứ tự load của từng máy
+local function SharedPick(list, seed)
+	local best, bestScore
+	for _, obj in ipairs(list) do
+		local p = obj:GetPivot().Position
+		local hash = math.floor(p.X + 0.5) * 73856093 + math.floor(p.Y + 0.5) * 19349663
+			+ math.floor(p.Z + 0.5) * 83492791
+		local score = Random.new((seed + hash) % 2147483647):NextNumber()
+		if not bestScore or score > bestScore then
+			best, bestScore = obj, score
+		end
+	end
+	return best
+end
+
+local SEED = SharedSeed("s3:" .. room.Name)
+
+----------------------------------------------------------------
 -- ENTITY
 ----------------------------------------------------------------
 local blacklist = {}
@@ -415,10 +453,7 @@ local function RunEntity()
 	end
 	table.sort(targets, function(a, b) return a.distance < b.distance end)
 
-	-- Player tính riêng nên không bị cắt khỏi danh sách
-	local takePlayer = (hrp.Position - entityPos).Magnitude <= PLAYER_RADIUS
-		and math.random() <= PLAYER_CHANCE
-	local maxPull = math.min(#targets, math.random(15, 20))
+	local maxPull = math.min(#targets, Random.new(SEED + 2):NextInteger(15, 20))
 
 	-- XÍCH
 	local templates = {}
@@ -508,13 +543,29 @@ local function RunEntity()
 	end
 	while pending > 0 do CS.wait() end
 
-	local playerChained = false
-	if takePlayer and #templates > 0 then
+	-- NẠN NHÂN: máy nào cũng vẽ xích, chỉ máy của nạn nhân mới bị kéo / mất máu
+	local victims = {}
+	for _, p in ipairs(game.Players:GetPlayers()) do
+		local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+		if root and (root.Position - entityPos).Magnitude <= PLAYER_RADIUS
+			and Random.new(SEED + 1):NextNumber() <= PLAYER_CHANCE then
+			table.insert(victims, {player = p, root = root})
+		end
+	end
+
+	local playerChained, anyChained = false, false
+	if #victims > 0 and #templates > 0 then
 		CS.wait(1)
-		playerChained = true
-		hrp.Anchored = true
-		spawnShake:ShakeOnce(6, 2, 0.02, 0.5, 0, 0.25)
-		ShootChain(templates[1], CloneBeam(templates[1]), hrp, (hrp.Position - entityPos).Magnitude)
+		anyChained = true
+		for _, victim in ipairs(victims) do
+			if victim.player == player then
+				playerChained = true
+				hrp.Anchored = true
+				spawnShake:ShakeOnce(6, 2, 0.02, 0.5, 0, 0.25)
+			end
+			ShootChain(templates[1], CloneBeam(templates[1]), victim.root,
+				(victim.root.Position - entityPos).Magnitude)
+		end
 		while pending > 0 do CS.wait() end
 	end
 
@@ -575,7 +626,7 @@ local function RunEntity()
 		template.beam.Attachment1 = nil
 	end
 
-	if ALWAYS_BLA or playerChained then
+	if ALWAYS_BLA or anyChained then
 		CS.delay(1.5, function() blaSound:Play() end)
 	end
 
@@ -669,7 +720,7 @@ if #doors == 0 then
 	return
 end
 
-local door = doors[math.random(1, #doors)]
+local door = SharedPick(doors, SEED)
 door:SetAttribute("Singulared", true)
 local hidden = door.Hidden
 local look = hidden.CFrame.LookVector
