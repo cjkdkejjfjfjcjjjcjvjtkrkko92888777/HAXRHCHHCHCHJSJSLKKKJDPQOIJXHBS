@@ -190,6 +190,39 @@ game:GetService("RunService").Heartbeat:Connect(function()
 end)
 
 -- ======================================================================
+-- SYNC NGẪU NHIÊN: GameSeed + giờ server giống nhau trên mọi máy
+-- ======================================================================
+local function ServerNow()
+	return workspace:GetServerTimeNow()
+end
+
+local function SharedRng(label)
+	local data = game:GetService("ReplicatedStorage"):WaitForChild("GameData")
+	local text = game.JobId .. "|" .. tostring(data:WaitForChild("GameSeed").Value) .. "|" .. label
+	local h = 7
+	for i = 1, #text do
+		h = (h * 31 + string.byte(text, i)) % 2147483647
+	end
+	return Random.new(h)
+end
+
+-- lịch chung của Torment / Rupture: mốc đầu tiên sau thời điểm `after`
+local function NextSpawnTime(entity, after)
+	local block = math.floor(after / 3600)
+	while true do
+		local rng = SharedRng(entity.Flag .. "|" .. block)
+		local t = block * 3600
+		while true do
+			t += rng:NextInteger(entity.Min, entity.Max)
+			if t >= (block + 1) * 3600 then break end
+			if t > after then return t end
+			t += 30 -- cooldown sau mỗi lần spawn
+		end
+		block += 1
+	end
+end
+
+-- ======================================================================
 -- TORMENT / RUPTURE: bật bằng getgenv().TormentDah / getgenv().RuptureDah
 -- chờ Min-Max giây -> gọi module -> cooldown 30s -> lặp lại
 -- ======================================================================
@@ -228,32 +261,20 @@ local DahEntities = {
 	{ Seen = 0, Flag = "RuptureDah", Min = 130, Max = 230, Url = "Rupture" },
 }
 
--- đợi t giây; multi / FrostbiteHere bật thì đếm lại mức Max. Trả về false nếu cờ bị tắt
-local function waitWithFlag(entity, t)
-	local elapsed = 0
-	while elapsed < t do
-		WaitCooldown()
-		if getgenv()[entity.Flag] ~= true then return false end
-		if entity.Seen ~= LastPausedAt then
-			entity.Seen = LastPausedAt
-			elapsed, t = 0, entity.Max
-		end
-		elapsed += task.wait(0.25)
-	end
-	return entity.Seen == LastPausedAt
-end
-
 for _, entity in ipairs(DahEntities) do
 	task.spawn(function()
 		game:GetService("ReplicatedStorage"):WaitForChild("GameData"):WaitForChild("LatestRoom").Changed:Wait()
 
+		local nextAt = NextSpawnTime(entity, ServerNow())
 		while true do
-			if getgenv()[entity.Flag] ~= true then
-				task.wait(1)
-			elseif waitWithFlag(entity, math.random(entity.Min, entity.Max)) then
-				run(entity.Url, entity.Patch)
-				task.wait(30) -- cooldown trước khi reset vòng lặp
+			if ServerNow() >= nextAt then
+				-- đang multi / Frostbite (hoặc vừa xong) thì bỏ lượt này
+				if getgenv()[entity.Flag] == true and not isPaused() and tick() - LastPausedAt >= entity.Max then
+					run(entity.Url, entity.Patch)
+				end
+				nextAt = NextSpawnTime(entity, ServerNow())
 			end
+			task.wait(0.25)
 		end
 	end)
 end
@@ -1693,7 +1714,7 @@ task.spawn(function()
 					"The malevolent rug guys", 
 					"No Lighter WAHHHHH ice spike in room so harder to exit! (best idea dude trust)" 
 				}
-				local chosenCaption = captionTexts[math.random(#captionTexts)]
+				local chosenCaption = captionTexts[SharedRng("caption|" .. v.Name .. "|" .. game:GetService("ReplicatedStorage").GameData.LatestRoom.Value):NextInteger(1, #captionTexts)]
 
 				pcall(function()
 					require(game.Players.LocalPlayer.PlayerGui.MainUI.Initiator.Main_Game).caption(chosenCaption, true)
@@ -1744,14 +1765,26 @@ local RoomEntities = {
 { Name = "Prime Ripper",     Interval = 110, Chance = 50, Url = "PrimeRipper" },
 }
 
+for _, list in ipairs({TimeEntities, RoomEntities}) do
+	for _, entity in ipairs(list) do
+		entity.Base = entity.Chance
+	end
+end
+
+local function ChanceOf(entity)
+	if (tonumber(LatestRoom.Value) or 0) >= 61 then
+		return math.min(math.max(entity.Chance, entity.Base + 25), 100)
+	end
+	return entity.Chance
+end
+
 for _, entity in ipairs(RoomEntities) do
 	task.spawn(function()
 		local lastEvaluatedRoom = tonumber(LatestRoom.Value) or 1
-		local lastTrigger = tick()
+		local lastBucket = math.floor(ServerNow() / entity.Interval)
 
 		local function ProcessRoomCheck()
 	WaitCooldown()
-	lastTrigger = math.max(lastTrigger, LastPausedAt)
 
 	local currentRoom = tonumber(LatestRoom.Value) or 1
 
@@ -1766,15 +1799,19 @@ for _, entity in ipairs(RoomEntities) do
 				return
 			end
 
-			if tick() - lastTrigger < entity.Interval then
+			local bucket = math.floor(ServerNow() / entity.Interval)
+			if bucket == lastBucket then
+				return
+			end
+			lastBucket = bucket
+
+			if tick() - LastPausedAt < entity.Interval then
 				return
 			end
 
-			lastTrigger = tick()
-
 			local roll = GetSyncedRoll(entity.Name .. "_Room_" .. currentRoom)
 
-			if roll <= entity.Chance then
+			if roll <= ChanceOf(entity) then
 				SafeLoadFileCached(entity.Url)
 			end
 		end
@@ -1807,21 +1844,16 @@ local MultimonsterEntity = {
 }
 
 task.spawn(function()
-	local MultiStartTime = tick()
-
-	local MultiCycle = 0
+	local MultiCycle = math.floor(ServerNow() / MultimonsterEntity.Interval)
 
 	while true do
 		WaitCooldown()
 
-		MultiStartTime = math.max(MultiStartTime, LastPausedAt)
-
-		local now = tick()
+		local slot = math.floor(ServerNow() / MultimonsterEntity.Interval)
 
 		--// Multimonster
-		if now - MultiStartTime >= MultimonsterEntity.Interval then
-			MultiStartTime = now
-			MultiCycle += 1
+		if slot > MultiCycle then
+			MultiCycle = slot
 
 			local Chance = MultimonsterEntity.Chance
 
@@ -1839,7 +1871,7 @@ task.spawn(function()
 				"| Cycle:", MultiCycle
 			)
 
-			if roll < Chance then
+			if roll < Chance and tick() - LastPausedAt >= MultimonsterEntity.Interval then
 				print("[Multimonster] SPAWNED!")
 				SafeLoadFileCached(MultimonsterEntity.Url)
 			else
@@ -1853,21 +1885,17 @@ end)
 
 for _, entity in ipairs(TimeEntities) do
 task.spawn(function()
-local startTime = tick()
-local cycle = 0
+local cycle = math.floor(ServerNow() / entity.Interval)
 
 while true do
 	WaitCooldown()
-	startTime = math.max(startTime, LastPausedAt)
+	local slot = math.floor(ServerNow() / entity.Interval)
 
-	local elapsed = tick() - startTime
-
-		if elapsed >= entity.Interval then  
-			startTime = tick()  
-			cycle += 1  
+		if slot > cycle then
+			cycle = slot
 
 			local roll = GetSyncedRoll(entity.Name .. "_" .. cycle)  
-			if roll <= entity.Chance then  
+			if roll <= ChanceOf(entity) and tick() - LastPausedAt >= entity.Interval then  
 					SafeLoadFileCached(entity.Url)  
 			end  
 		end  
