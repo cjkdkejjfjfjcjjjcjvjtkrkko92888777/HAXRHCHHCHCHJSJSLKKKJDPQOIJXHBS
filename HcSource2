@@ -30,45 +30,62 @@ CaptionHolder.ChildAdded:Connect(function(Child)
 	end
 end)
 
--- Bộ nhớ cache tạm thời trong RAM (không lưu vào ổ cứng / file)
-local MEMORY_CACHE = {}
-
 if isfolder("REBLAHARDCOREDI_Cache") then
 pcall(function()
 delfolder("REBLAHARDCOREDI_Cache")
 end)
 end
 
-local function SafeLoadFileCached(url)
-task.spawn(function()
-pcall(function()
-local code = nil
+-- ======================================================================
+-- MODULE LOADER: tải sẵn source, biên dịch 1 lần, lúc spawn chỉ việc chạy
+-- ======================================================================
+local SOURCES, CHUNKS, LOADING = {}, {}, {}
 
--- Kiểm tra xem đã có trong RAM chưa  
-        if MEMORY_CACHE[url] then  
-            code = MEMORY_CACHE[url]  
-        else  
-            -- Nếu chưa có, tải về và lưu vào RAM  
-            local success, result = pcall(function()  
-                return game:HttpGet(url)  
-            end)  
-            if success and result and result ~= "" then  
-                code = result  
-                MEMORY_CACHE[url] = code  
-            end  
-        end  
-          
-        -- Thực thi mã nguồn  
-        if code then  
-            local func, err = loadstring(code)  
-            if func then  
-                func()  
-            end  
-        end  
-    end)  
-end)
+local function fetch(url)
+	while LOADING[url] do task.wait() end -- đang tải ở luồng khác thì chờ
+	if SOURCES[url] then return SOURCES[url] end
 
+	LOADING[url] = true
+	local ok, result = pcall(function()
+		return game:HttpGet(url)
+	end)
+	LOADING[url] = nil
+
+	if ok and result and result ~= "" then
+		SOURCES[url] = result
+	else
+		warn("[HC] Không tải được: " .. url .. " | " .. tostring(result))
+	end
+	return SOURCES[url]
 end
+
+local function compile(url, patch)
+	if CHUNKS[url] then return CHUNKS[url] end
+	local source = fetch(url)
+	if not source then return nil end
+	if patch then source = patch(source) end
+	local chunk, err = loadstring(source, "=" .. (url:match("[^/]+$") or url))
+	if not chunk then
+		warn("[HC] Lỗi cú pháp: " .. url .. " | " .. tostring(err))
+		return nil
+	end
+	CHUNKS[url] = chunk
+	return chunk
+end
+
+local function run(url, patch)
+	task.spawn(function()
+		local chunk = compile(url, patch)
+		if not chunk then return end
+		local ok, err = pcall(chunk)
+		if not ok then
+			warn("[HC] Lỗi khi chạy: " .. url .. " | " .. tostring(err))
+		end
+	end)
+end
+
+-- giữ tên cũ để các chỗ đang gọi không phải sửa
+local SafeLoadFileCached = run
 
 local function GetGitSound(GithubSnd)
 local file = "HARDCORE_" .. tostring(#GithubSnd) .. "_" .. GithubSnd:sub(1,10):gsub("%W","") .. ".mp3"
@@ -143,6 +160,338 @@ local function WaitCooldown()
 	return 0
 end
 
+-- multi / FrostbiteHere bật -> mọi timer entity phụ đếm lại từ đầu
+local LastPausedAt = 0
+
+local function isPaused()
+	return CooldownPaused or getgenv().multi == true or getgenv().FrostbiteHere == true
+end
+
+game:GetService("RunService").Heartbeat:Connect(function()
+	if isPaused() then
+		LastPausedAt = tick()
+	end
+end)
+
+-- ======================================================================
+-- TORMENT / RUPTURE: bật bằng getgenv().TormentDah / getgenv().RuptureDah
+-- chờ 250-300s -> gọi module -> cooldown 30s -> lặp lại
+-- ======================================================================
+local DAH_BASE = "https://raw.githubusercontent.com/cjkdkejjfjfjcjjjcjvjtkrkko92888777/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/"
+
+local function patchTorment(source)
+    -- mỗi lần bấm nút chỉ spawn 1 lần, không tự lặp
+    source = source:gsub("Loop = true,", "Loop = false,", 1)
+    -- nếu không tìm được điểm spawn gốc thì dùng cửa vào của phòng khác / sau lưng người chơi
+    return (source:gsub("local function findSpawn%(%)", function()
+        return [[
+local findSpawnOriginal
+local function findSpawn()
+    local cf = findSpawnOriginal()
+    if cf then return cf end
+    local char = game:GetService("Players").LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    local best, bestDist
+    for _, room in ipairs(workspace.CurrentRooms:GetChildren()) do
+        local entrance = room:FindFirstChild("RoomEntrance", true)
+        if entrance and entrance:IsA("BasePart") then
+            local dist = (entrance.Position - root.Position).Magnitude
+            if dist >= 15 and (not bestDist or dist < bestDist) then
+                best, bestDist = entrance.CFrame, dist
+            end
+        end
+    end
+    return best or root.CFrame * CFrame.new(0, 0, 20)
+end
+function findSpawnOriginal()]]
+    end, 1))
+end
+
+local DahEntities = {
+	{ Seen = 0, Flag = "TormentDah", Url = DAH_BASE .. "Torment.lua", Patch = patchTorment },
+	{ Seen = 0, Flag = "RuptureDah", Url = DAH_BASE .. "Rupture.lua" },
+}
+
+-- đợi t giây; multi / FrostbiteHere bật thì đếm lại 300s. Trả về false nếu cờ bị tắt
+local function waitWithFlag(entity, t)
+	local elapsed = 0
+	while elapsed < t do
+		WaitCooldown()
+		if getgenv()[entity.Flag] ~= true then return false end
+		if entity.Seen ~= LastPausedAt then
+			entity.Seen = LastPausedAt
+			elapsed, t = 0, 300
+		end
+		elapsed += task.wait(0.25)
+	end
+	return entity.Seen == LastPausedAt
+end
+
+for _, entity in ipairs(DahEntities) do
+	task.spawn(function()
+		game:GetService("ReplicatedStorage"):WaitForChild("GameData"):WaitForChild("LatestRoom").Changed:Wait()
+
+		while true do
+			if getgenv()[entity.Flag] ~= true then
+				task.wait(1)
+			elseif waitWithFlag(entity, math.random(250, 300)) then
+				run(entity.Url, entity.Patch)
+				task.wait(30) -- cooldown trước khi reset vòng lặp
+			end
+		end
+	end)
+end
+
+-- Tải sẵn song song tất cả module (chạy nền, không chặn script)
+for _, url in ipairs({
+	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/ModifierSystem.lua",
+	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/RipperHidingSubroom",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Table",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Window",
+	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/MovingPrompt",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Light-Model-Changer",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/SprintBar",
+	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Interacting-System",
+	"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/RushAmbush",
+	"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Eyes",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Shocker",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Limbo",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/DeerGod",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease",
+	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/silentrushlikea60hcfansaid",
+	"https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Surge.lua",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Ripper",
+	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilencePick",
+	"https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Rebound",
+	"https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2",
+	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/PrimeRipper",
+	"https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet",
+	"https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Frostbite",
+	DAH_BASE .. "Torment.lua",
+	DAH_BASE .. "Rupture.lua",
+}) do
+	task.spawn(fetch, url)
+end
+
+-- ======================================================================
+-- SYNC QUA WEB (giống hcv5): web điều khiển lịch spawn theo JobId
+-- ======================================================================
+task.spawn(function()
+local WEB_URL = "https://hc-sync.onrender.com"
+local VERSION = "v5" -- server nhận diện theo giá trị này, đừng đổi
+local HttpService = game:GetService("HttpService")
+local latestRoom = game:GetService("ReplicatedStorage"):WaitForChild("GameData"):WaitForChild("LatestRoom")
+
+local function caption(text)
+	require(game:GetService("Players").LocalPlayer.PlayerGui.MainUI.Initiator.Main_Game).caption(text, true, 4)
+end
+
+latestRoom.Changed:Wait()
+
+local function runner(url, patch)
+	return function()
+		run(url, patch)
+	end
+end
+
+local webActions = {
+	rupture = runner(DAH_BASE .. "Rupture.lua"),
+	torment = runner(DAH_BASE .. "Torment.lua", patchTorment),
+	shocker = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Shocker"),
+	deergod = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/DeerGod"),
+	ripper = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Ripper"),
+	silence = runner("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilencePick"),
+	rebound = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Rebound"),
+	cease = runner("https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease"),
+	frostbite = runner("https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Frostbite"),
+}
+
+local waitDoorEntities = {
+    rebound = true, ripper = true, frostbite = true,
+}
+
+-- timer của web nằm trên server nên máy này không reset được. Thay vào đó:
+-- bỏ lệnh khi đang multi / FrostbiteHere, và lệnh tự động chỉ nhận lại
+-- sau khi đã qua đủ 1 chu kỳ (giây) của entity đó
+local FULL_TIMER = {
+	shocker = 35, deergod = 300, ripper = 130, silence = 220, rebound = 185,
+	frostbite = 10, cease = 110, rupture = 300, torment = 300,
+}
+
+local function isBlocked(event)
+	if isPaused() then return true end
+	return not event.manual and tick() - LastPausedAt < (FULL_TIMER[event.name] or 0)
+end
+
+print("[web] JobId:", game.JobId)
+
+local SHARE_STATUS = true -- false: không hiện tên bạn trên web
+if SHARE_STATUS then
+	caption("Admin web can see your name, door, HP and server ID.")
+end
+
+local function round(n)
+    return math.floor(n * 10 + 0.5) / 10
+end
+
+-- ESP: cache Wardrobe / RoomEntrance / RoomExit của từng phòng
+local espCache = setmetatable({}, {__mode = "k"}) -- [room] = {w = {{x,z}...}, i = {x,z}, o = {x,z}}
+local espBusy = setmetatable({}, {__mode = "k"})
+
+local function r0(n)
+    return math.floor(n + 0.5)
+end
+
+local function scanRoom(room)
+    local esp = {w = {}}
+    for _, obj in ipairs(room:GetDescendants()) do
+        local name = obj.Name
+        if name == "Wardrobe" and obj:IsA("Model") then
+            if #esp.w < 8 then
+                local p = obj:GetPivot().Position
+                table.insert(esp.w, {r0(p.X), r0(p.Z)})
+            end
+        elseif name == "RoomEntrance" and obj:IsA("BasePart") then
+            esp.i = {r0(obj.Position.X), r0(obj.Position.Z)}
+        elseif name == "RoomExit" and obj:IsA("BasePart") then
+            esp.o = {r0(obj.Position.X), r0(obj.Position.Z)}
+        end
+    end
+    return esp
+end
+
+-- chờ phòng load đầy đủ (số descendant không đổi ~1s) rồi mới quét
+local function watchRoom(room)
+    if espBusy[room] then
+        return
+    end
+    espBusy[room] = true
+    task.spawn(function()
+        local lastCount, stable, esp = -1, 0, nil
+        for _ = 1, 40 do -- tối đa ~20s
+            task.wait(0.5)
+            if not room.Parent then
+                return
+            end
+            local count = #room:GetDescendants()
+            stable = (count == lastCount) and stable + 1 or 0
+            lastCount = count
+            if stable >= 2 then
+                esp = scanRoom(room)
+                if esp.i and esp.o then
+                    break
+                end
+            end
+        end
+        espCache[room] = esp or scanRoom(room)
+    end)
+end
+
+-- dữ liệu cho bản đồ: phòng, vị trí + hướng nhìn, các model đang di chuyển ngoài phòng
+local function mapData()
+    local players = game:GetService("Players")
+    local char = players.LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return nil
+    end
+    local look = workspace.CurrentCamera.CFrame.LookVector
+    local data = {
+        p = {round(root.Position.X), round(root.Position.Z), round(look.X), round(look.Z)},
+        r = {},
+        e = {},
+    }
+        for _, room in ipairs(workspace.CurrentRooms:GetChildren()) do
+        if room:IsA("Model") and #data.r < 6 then
+            local cf, size = room:GetBoundingBox()
+            local _, yaw = cf:ToEulerAnglesYXZ()
+            local entry = {round(cf.X), round(cf.Z), round(size.X), round(size.Z), round(yaw)}
+            local esp = espCache[room]
+            if esp then
+                entry[6] = esp
+            else
+                watchRoom(room)
+            end
+            table.insert(data.r, entry)
+        end
+    end
+    for _, obj in ipairs(workspace:GetChildren()) do
+        if obj:IsA("Model") and not players:GetPlayerFromCharacter(obj) and #data.e < 10 then
+            local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+            if part and (part.Position - root.Position).Magnitude < 500 then
+                table.insert(data.e, {obj.Name:sub(1, 20), round(part.Position.X), round(part.Position.Z)})
+            end
+        end
+    end
+    return data
+end
+
+task.spawn(function()
+    local lastId = 0
+    while true do
+        local ok, list = pcall(function()
+            local url = WEB_URL .. "/events?room=" .. game.JobId
+                .. "&after=" .. string.format("%.0f", lastId)
+                .. "&ver=" .. VERSION
+            if SHARE_STATUS then
+                url = url .. "&user=" .. game:GetService("Players").LocalPlayer.Name
+                    .. "&door=" .. latestRoom.Value
+                local char = game:GetService("Players").LocalPlayer.Character
+                local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+                if hum then
+                    url = url .. "&hp=" .. math.ceil(hum.Health)
+                end
+            end
+            return HttpService:JSONDecode(game:HttpGet(url))
+        end)
+        if ok then
+            for _, event in ipairs(list) do
+                lastId = math.max(lastId, event.id)
+                local action = webActions[event.name]
+                local delayTime = event.at - workspace:GetServerTimeNow()
+                if event.name == "caption" and delayTime > -5 then
+                    task.delay(math.max(0, delayTime), function()
+                        caption(event.text)
+                    end)
+                elseif action and delayTime > -5 then -- bỏ lệnh quá cũ
+                    task.delay(math.max(0, delayTime), function()
+                        if isBlocked(event) then return end
+                        if waitDoorEntities[event.name] and not event.manual then
+                            -- hết cooldown rồi, nhưng chờ đúng lúc cửa kế tiếp mở trên MÁY NÀY
+                            latestRoom.Changed:Wait()
+                            if isBlocked(event) then return end
+                        end
+                        math.randomseed(event.id % 2147483647)
+                        action()
+                    end)
+                end
+            end
+        else
+            warn("[web] không kết nối được: " .. tostring(list))
+        end
+        task.wait(2)
+    end
+end)
+
+-- vòng gửi vị trí: nhanh khi admin đang xem bạn, chậm khi không ai xem
+task.spawn(function()
+    while SHARE_STATUS do
+        local watching = false
+        local ok, data = pcall(mapData)
+        if ok and data then
+            pcall(function()
+                local url = WEB_URL .. "/pos?room=" .. game.JobId
+                    .. "&user=" .. game:GetService("Players").LocalPlayer.Name
+                    .. "&map=" .. HttpService:UrlEncode(HttpService:JSONEncode(data))
+                watching = game:HttpGet(url) == "1"
+            end)
+        end
+                task.wait(watching and 0.1 or 0.75)
+    end
+end)
+end)
+
 task.spawn(function()
 require(game.Players.LocalPlayer.PlayerGui.MainUI.Initiator.Main_Game).caption("Hardcore Mode Reignited (Recreated) Actived!",true)
 task.wait(2)
@@ -154,11 +503,11 @@ require(game.Players.LocalPlayer.PlayerGui.MainUI.Initiator.Main_Game).caption("
 end)
 
 task.spawn(function() 
-loadstring(game:HttpGet("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/ModifierSystem.lua"))()
+run("https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/ModifierSystem.lua")
 end) 
 
 task.spawn(function() 
-loadstring(game:HttpGet("https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/RipperHidingSubroom"))()
+run("https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/RipperHidingSubroom")
 end) 
 
 task.spawn(function()
@@ -1399,18 +1748,13 @@ local function GetSyncedRoll(saltString)
 end
 
 local TimeEntities = {
-{ Name = "Shocker",    Interval = 35,  Chance = 100, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Shocker" },
 { Name = "Limbo",      Interval = 170, Chance = 55, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Limbo" },
-{ Name = "Deer God",   Interval = 300, Chance = 50, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/DeerGod" },
 { Name = "Cease",       Interval = 110, Chance = 70, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease" }, 
 { Name = "RushSilent",       Interval = 70, Chance = 45, Url = "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/silentrushlikea60hcfansaid" }, 
 { Name = "Surge",       Interval = 200, Chance = 45, Url = "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Surge.lua" }, 
 }
 
 local RoomEntities = {
-{ Name = "Ripper",      Interval = 130, Chance = 95, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Ripper" },
-{ Name = "Silence",    Interval = 220, Chance = 55, Url = "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilencePick" },
-{ Name = "Rebound",     Interval = 185, Chance = 40, Url = "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Rebound" },
 { Name = "Singularity-2",     Interval = 100, Chance = 55, Url = "https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2" },
 { Name = "Prime Ripper",     Interval = 110, Chance = 50, Url = "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/PrimeRipper" },
 }
@@ -1421,8 +1765,8 @@ for _, entity in ipairs(RoomEntities) do
 		local lastTrigger = tick()
 
 		local function ProcessRoomCheck()
-	local pausedTime = WaitCooldown()
-	lastTrigger += pausedTime
+	WaitCooldown()
+	lastTrigger = math.max(lastTrigger, LastPausedAt)
 
 	local currentRoom = tonumber(LatestRoom.Value) or 1
 
@@ -1477,25 +1821,15 @@ local MultimonsterEntity = {
 	Url = "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet"
 }
 
-local Frostbite = {
-	Name = "Frostbite",
-	Interval = 10,
-	Chance = 0.5,
-	Url = "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Frostbite"
-}
-
 task.spawn(function()
 	local MultiStartTime = tick()
-	local FrostStartTime = tick()
 
 	local MultiCycle = 0
-	local FrostCycle = 0
 
 	while true do
-		local pausedTime = WaitCooldown()
+		WaitCooldown()
 
-		MultiStartTime += pausedTime
-		FrostStartTime += pausedTime
+		MultiStartTime = math.max(MultiStartTime, LastPausedAt)
 
 		local now = tick()
 
@@ -1528,25 +1862,6 @@ task.spawn(function()
 			end
 		end
 
-		--// Frostbite
-		if now - FrostStartTime >= Frostbite.Interval then
-			FrostStartTime = now
-			FrostCycle += 1
-
-			local Chance = Frostbite.Chance
-
-			if getgenv().FrostbiteOften == true then
-				Chance = 25
-			end
-
-			-- Roll riêng cho Frostbite
-			local roll = GetMultiMonsterRoll(FrostCycle)
-
-			if roll < Chance then
-				SafeLoadFileCached(Frostbite.Url)
-			end
-		end
-
 		task.wait(0.25)
 	end
 end)
@@ -1557,8 +1872,8 @@ local startTime = tick()
 local cycle = 0
 
 while true do
-	local pausedTime = WaitCooldown()
-	startTime += pausedTime
+	WaitCooldown()
+	startTime = math.max(startTime, LastPausedAt)
 
 	local elapsed = tick() - startTime
 
