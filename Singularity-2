@@ -8,6 +8,35 @@ local TS = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local player = game.Players.LocalPlayer
 
+----------------------------------------------------------------
+-- TÍN HIỆU CHUNG: tạo tín hiệu, hoặc (peek) chờ máy khác tạo
+----------------------------------------------------------------
+local VICTIM = 0 -- UserId người bấm Hide
+
+local function Signal(key, extra)
+	local HttpService = game:GetService("HttpService")
+	local result, done = nil, false
+	task.spawn(function()
+		pcall(function()
+			result = HttpService:JSONDecode(game:HttpGet("https://hc-sync.onrender.com/m/sync?room="
+				.. HttpService:UrlEncode(game.JobId ~= "" and game.JobId or "studio")
+				.. "&key=" .. HttpService:UrlEncode(key) .. (extra or "")
+				.. "&n=" .. tostring(os.clock())))
+		end)
+		done = true
+	end)
+	local start = os.clock()
+	while not done and os.clock() - start < 8 do task.wait() end
+	return result
+end
+
+do
+	local latest = game.ReplicatedStorage:WaitForChild("GameData"):WaitForChild("LatestRoom").Value
+	getgenv().HcS2 = getgenv().HcS2 or {}
+	getgenv().HcS2[latest] = true -- máy này đã có entity, không load lần hai
+	task.spawn(Signal, "s2spawn:" .. latest)
+end
+
 local success, assets = pcall(function()
 	return game:GetObjects("rbxassetid://134261174233456")
 end)
@@ -237,6 +266,44 @@ end
 
 
 ----------------------------------------------------------------
+-- RANDOM DÙNG CHUNG (seed từ server, long polling)
+----------------------------------------------------------------
+local function SharedSeed(key)
+	local HttpService = game:GetService("HttpService")
+	local seed, done = nil, false
+	task.spawn(function()
+		pcall(function()
+			local url = "https://hc-sync.onrender.com/m/sync?room="
+				.. HttpService:UrlEncode(game.JobId ~= "" and game.JobId or "studio")
+				.. "&key=" .. HttpService:UrlEncode(key)
+				.. "&n=" .. tostring(os.clock())
+			seed = HttpService:JSONDecode(game:HttpGet(url)).seed
+		end)
+		done = true
+	end)
+	local start = os.clock()
+	while not done and os.clock() - start < 8 do task.wait() end
+	return seed or math.random(1, 2147483646) -- server lỗi: random riêng
+end
+
+-- Chọn theo vị trí, không phụ thuộc thứ tự load của từng máy
+local function SharedPick(list, seed)
+	local best, bestScore
+	for _, obj in ipairs(list) do
+		local p = obj:GetPivot().Position
+		local hash = math.floor(p.X + 0.5) * 73856093 + math.floor(p.Y + 0.5) * 19349663
+			+ math.floor(p.Z + 0.5) * 83492791
+		local score = Random.new((seed + hash) % 2147483647):NextNumber()
+		if not bestScore or score > bestScore then
+			best, bestScore = obj, score
+		end
+	end
+	return best
+end
+
+local SEED = SharedSeed("s2:" .. room.Name)
+
+----------------------------------------------------------------
 -- ENTITY
 ----------------------------------------------------------------
 local blacklist = {}
@@ -414,10 +481,7 @@ local function RunEntity()
 	end
 	table.sort(targets, function(a, b) return a.distance < b.distance end)
 
-	-- Player tính riêng nên không bị cắt khỏi danh sách
-	local takePlayer = (hrp.Position - entityPos).Magnitude <= PLAYER_RADIUS
-		and math.random() <= PLAYER_CHANCE
-	local maxPull = math.min(#targets, math.random(15, 20))
+	local maxPull = math.min(#targets, Random.new(SEED + 2):NextInteger(15, 20))
 
 	-- XÍCH
 	local templates = {}
@@ -507,13 +571,28 @@ local function RunEntity()
 	end
 	while pending > 0 do CS.wait() end
 
-	local playerChained = false
-	if takePlayer and #templates > 0 then
+	-- NẠN NHÂN: máy nào cũng vẽ xích, chỉ máy của nạn nhân mới bị kéo / mất máu
+	local victims = {}
+	for _, p in ipairs(game.Players:GetPlayers()) do
+		local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+		if root and p.UserId == VICTIM then
+			table.insert(victims, {player = p, root = root})
+		end
+	end
+
+	local playerChained, anyChained = false, false
+	if #victims > 0 and #templates > 0 then
 		CS.wait(1)
-		playerChained = true
-		hrp.Anchored = true
-		spawnShake:ShakeOnce(6, 2, 0.02, 0.5, 0, 0.25)
-		ShootChain(templates[1], CloneBeam(templates[1]), hrp, (hrp.Position - entityPos).Magnitude)
+		anyChained = true
+		for _, victim in ipairs(victims) do
+			if victim.player == player then
+				playerChained = true
+				hrp.Anchored = true
+				spawnShake:ShakeOnce(6, 2, 0.02, 0.5, 0, 0.25)
+			end
+			ShootChain(templates[1], CloneBeam(templates[1]), victim.root,
+				(victim.root.Position - entityPos).Magnitude)
+		end
 		while pending > 0 do CS.wait() end
 	end
 
@@ -574,7 +653,7 @@ local function RunEntity()
 		template.beam.Attachment1 = nil
 	end
 
-	if ALWAYS_BLA or playerChained then
+	if ALWAYS_BLA or anyChained then
 		CS.delay(1.5, function() blaSound:Play() end)
 	end
 
@@ -659,7 +738,7 @@ for _, obj in ipairs(room:GetDescendants()) do
 end
 
 if #free > 0 then
-	selectedWardrobe = free[math.random(1, #free)]
+	selectedWardrobe = SharedPick(free, SEED)
 else
 	local conn = room.DescendantAdded:Connect(function(obj)
 		if not selectedWardrobe and IsFree(obj) then selectedWardrobe = obj end
@@ -701,10 +780,11 @@ prompt.Enabled = true
 prompt.Parent = basePrompt.Parent
 CS.addPrompt(prompt)
 
-local activated = false
-prompt.Triggered:Connect(function(plr)
-	if plr ~= player or activated or getgenv().CeaseStop == true then return end
-	activated = true
+local claimed = false
+local HIDE_KEY = "s2hide:" .. room.Name .. ":" .. SEED
+
+local function Activate(victimId)
+	VICTIM = victimId
 	prompt:Destroy()
 
 	if animator then
@@ -720,4 +800,25 @@ prompt.Triggered:Connect(function(plr)
 	end
 
 	RunEntity()
+end
+
+prompt.Triggered:Connect(function(plr)
+	if plr ~= player or claimed or getgenv().CeaseStop == true then return end
+	claimed = true
+	prompt.Enabled = false
+
+	local data = Signal(HIDE_KEY, "&by=" .. player.UserId)
+	Activate(data and data.by or player.UserId) -- ai bấm trước là nạn nhân
+end)
+
+-- máy khác bấm Hide thì máy này cũng chạy theo
+task.spawn(function()
+	while s.Parent and not claimed do
+		local data = Signal(HIDE_KEY, "&peek=1")
+		if data and data.by and not claimed then
+			claimed = true
+			Activate(data.by)
+		end
+		task.wait(0.2)
+	end
 end)
