@@ -1,4 +1,4 @@
-
+-- ×<[>[>[
 --[[
 
 
@@ -1355,74 +1355,368 @@ end
 
 end
 
-local function GetFlyPath(model, char, goal)
-if not model or not model.Parent then return nil end
+-- ===== PATHFINDING KIỂU TORMENT =====
+local TPath = {}
+do
+	local CFG = {
+		Speed = 30, Accel = 150,
+		WaitMin = 0.5, WaitMax = 2, WaitFar = 100,
+		ClearSpotChance = 0.5, Candidates = 3, Samples = 24, Radius = {12, 45},
+		Repath = 12,
+		Cell = 4, StepUp = 3, StepDown = 12, Margin = 150,
+		MaxNodes = 40000, MaxTime = 6, Budget = 0.004, Weight = 1.4, Smooth = 16,
+	}
+	local HALF = 3.5
+	local BOX, OFF = Vector3.new(4, 5, 4), Vector3.new(0, 0.5, 0)
+	local UP = Vector3.new(0, HALF, 0)
+	local DIRS = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
 
-local start = model:GetPivot().Position
-local full = goal - start
-local dist = full.Magnitude
+	local function Params(model)
+		local list = {model}
+		for _, plr in ipairs(game:GetService("Players"):GetPlayers()) do
+			if plr.Character then table.insert(list, plr.Character) end
+		end
+		local p = RaycastParams.new()
+		p.FilterType = Enum.RaycastFilterType.Exclude
+		p.FilterDescendantsInstances = list
+		p.RespectCanCollide = true
+		return p
+	end
 
-if dist < 0.1 then
-return {goal}
-end
+	-- Thấy được Head hoặc HumanoidRootPart (bỏ qua vật tàng hình)
+	function TPath.CanSee(model, char)
+		if not char then return false end
+		local from = model:GetPivot().Position
+		for _, name in ipairs({"Head", "HumanoidRootPart"}) do
+			local part = char:FindFirstChild(name)
+			if part then
+				local params = Params(model)
+				local blocked = true
+				for _ = 1, 20 do
+					local r = workspace:Raycast(from, part.Position - from, params)
+					if not r then blocked = false break end
+					if r.Instance.Transparency < 1 then break end
+					params:AddToFilter(r.Instance)
+				end
+				if not blocked then return true end
+			end
+		end
+		return false
+	end
 
-local step = 4
-local margin = 48
-local maxNodes = 10000
-local maxTime = 0.8
-local started = os.clock()
-local localGoal = goal
+	local function FloorAt(pos, params)
+		local r = workspace:Raycast(pos + Vector3.new(0, 6, 0), Vector3.new(0, -40, 0), params)
+		return r and r.Position
+	end
 
-if dist > 1000 then
-localGoal = start + full.Unit * 1000
-end
+	local function BoxClear(a, delta, params)
+		if delta.Magnitude < 0.01 then return true end
+		local r = workspace:Blockcast(CFrame.new(a + OFF), BOX, delta, params)
+		return not r or Vector3.new(r.Normal.X, 0, r.Normal.Z).Magnitude <= 0.3
+	end
 
-local pp = model:FindFirstChild("RushNew")
+	local function Flat(a, b)
+		return Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+	end
 
-if not pp or not pp:IsA("BasePart") then return nil end
+	local function Push(h, node, f)
+		local i = #h + 1
+		while i > 1 do
+			local p = i // 2
+			if h[p].f <= f then break end
+			h[i] = h[p]
+			i = p
+		end
+		h[i] = {node = node, f = f}
+	end
 
-local size = pp.Size / 2
-local box = Vector3.new(
-math.max(size.X * 0.8, 1),
-math.max(size.Y * 0.8, 1),
-math.max(size.Z * 0.8, 1)
-)
+	local function Pop(h)
+		local top = h[1]
+		if not top then return nil end
+		local last = table.remove(h)
+		local n = #h
+		if n > 0 then
+			local i = 1
+			while i * 2 <= n do
+				local c = i * 2
+				if c < n and h[c + 1].f < h[c].f then c += 1 end
+				if h[c].f >= last.f then break end
+				h[i] = h[c]
+				i = c
+			end
+			h[i] = last
+		end
+		return top.node, top.f
+	end
 
-local rp = RaycastParams.new()
-rp.FilterType = Enum.RaycastFilterType.Exclude
-rp.FilterDescendantsInstances = {model, char}
-rp.RespectCanCollide = true
+	local function Key(ix, iz, y)
+		return ((ix + 524288) * 1048576 + (iz + 524288)) * 4096 + (math.floor(y / 4) + 2048)
+	end
 
-local op = OverlapParams.new()
-op.FilterType = Enum.RaycastFilterType.Exclude
-op.FilterDescendantsInstances = {model, char}
-op.RespectCanCollide = true
-op.MaxParts = 40
+	local function AStar(start, goalPos, params, abort)
+		local cell, up, down = CFG.Cell, CFG.StepUp, CFG.StepDown
+		local t0 = os.clock()
+		local slice = t0
+		local function Yield()
+			if os.clock() - slice >= CFG.Budget then
+				game:GetService("RunService").Heartbeat:Wait()
+				slice = os.clock()
+				return abort()
+			end
+			return false
+		end
 
-local function clear(a, b)
-local d = b - a
-local len = d.Magnitude
+		local gr = workspace:Raycast(goalPos + Vector3.new(0, 3, 0), Vector3.new(0, -80, 0), params)
+		local goal = Vector3.new(goalPos.X, gr and gr.Position.Y or goalPos.Y - 3, goalPos.Z)
+		local minX, maxX = math.min(start.X, goal.X) - CFG.Margin, math.max(start.X, goal.X) + CFG.Margin
+		local minZ, maxZ = math.min(start.Z, goal.Z) - CFG.Margin, math.max(start.Z, goal.Z) + CFG.Margin
+		local function H(x, z)
+			return math.sqrt((x - goal.X) ^ 2 + (z - goal.Z) ^ 2)
+		end
 
-if len < 0.1 then return true end
-if len > 4096 then return false end
+		local sx, sz = math.floor(start.X / cell + 0.5), math.floor(start.Z / cell + 0.5)
+		local first = {ix = sx, iz = sz, x = sx * cell, y = start.Y, z = sz * cell, g = 0}
+		first.f = CFG.Weight * H(first.x, first.z)
+		local nodes, heap = {[Key(sx, sz, start.Y)] = first}, {}
+		Push(heap, first, first.f)
 
-local dir = d.Unit
-local at = a
+		local best, bestH, reached, count = first, H(first.x, first.z), nil, 0
+		while true do
+			local cur, f = Pop(heap)
+			if not cur then break end
+			if cur.closed or f > cur.f + 1e-6 then continue end
+			cur.closed = true
+			count += 1
+			local h = H(cur.x, cur.z)
+			if h < bestH then best, bestH = cur, h end
+			if h <= cell and math.abs(cur.y - goal.Y) < up + down then reached = cur break end
+			if count > CFG.MaxNodes or os.clock() - t0 > CFG.MaxTime then break end
+			if Yield() then return nil end
 
-while (b - at).Magnitude > 0.1 do
-local amount = math.min((b - at).Magnitude, 128)
-local delta = dir * amount
+			for _, d in ipairs(DIRS) do
+				local ix, iz = cur.ix + d[1], cur.iz + d[2]
+				local x, z = ix * cell, iz * cell
+				if x < minX or x > maxX or z < minZ or z > maxZ then continue end
+				local r = workspace:Raycast(Vector3.new(x, cur.y + up, z), Vector3.new(0, -(up + down), 0), params)
+				if not r or r.Normal.Y < 0.6 then continue end
+				local y = r.Position.Y
+				local g = cur.g + math.sqrt(d[1] ^ 2 + d[2] ^ 2) * cell + math.abs(y - cur.y) * 0.5
+				local k = Key(ix, iz, y)
+				local nb = nodes[k]
+				if nb and (nb.closed or g >= nb.g) then continue end
+				local from = Vector3.new(cur.x, cur.y, cur.z) + UP
+				if not BoxClear(from, Vector3.new(x, y, z) + UP - from, params) then continue end
+				if not nb then
+					nb = {ix = ix, iz = iz, x = x, z = z}
+					nodes[k] = nb
+				end
+				nb.y, nb.g, nb.parent = y, g, cur
+				nb.f = g + CFG.Weight * H(x, z)
+				Push(heap, nb, nb.f)
+			end
+		end
 
-if workspace:Blockcast(CFrame.new(at), box, delta, rp) then      
-	return false      
-end      
+		local node = reached or best
+		if node == first then return nil end
+		local path = {start}
+		while node ~= first do
+			table.insert(path, 2, Vector3.new(node.x, node.y, node.z))
+			node = node.parent
+		end
+		if reached then table.insert(path, goal) end
 
-at += delta
+		local function SegmentOk(a, b)
+			local delta = b - a
+			local steps = math.max(math.ceil(delta.Magnitude / (cell * 0.75)), 1)
+			for i = 1, steps - 1 do
+				local p = a + delta * (i / steps)
+				local r = workspace:Raycast(p + Vector3.new(0, up, 0), Vector3.new(0, -(up + down), 0), params)
+				if not r or r.Normal.Y < 0.6 or math.abs(r.Position.Y - p.Y) > 1.2 then return false end
+			end
+			return BoxClear(a + UP, delta, params)
+		end
 
-end
+		local wps = {{Position = path[1]}}
+		wps.Partial = not reached
+		local i = 1
+		while i < #path do
+			local j = math.min(#path, i + CFG.Smooth)
+			while j > i + 1 do
+				if Yield() then return nil end
+				if SegmentOk(path[i], path[j]) then break end
+				j -= 1
+			end
+			table.insert(wps, {Position = path[j]})
+			i = j
+		end
+		return wps
+	end
 
-return true
+	local function Compute(feet, goal, params, abort)
+		local wps = AStar(feet, goal, params, abort)
+		if wps or abort() then return wps end
+		local path = game:GetService("PathfindingService"):CreatePath({
+			AgentRadius = 2, AgentHeight = 7, AgentCanJump = false, WaypointSpacing = 8,
+		})
+		local ok = pcall(function() path:ComputeAsync(feet, goal) end)
+		if ok and path.Status == Enum.PathStatus.Success then return path:GetWaypoints() end
+		return nil
+	end
 
+	-- Đứng ở pos có lao thẳng tới người chơi được không
+	local function ClearDash(model, char, hrp, center, params)
+		return TPath.CanSee(model, char) and BoxClear(center, Flat(center, hrp.Position), params)
+	end
+
+	-- Chỗ thông thoáng quanh người chơi
+	local function ClearSpots(char, hrp, params, bad)
+		local spots = {}
+		local head = char:FindFirstChild("Head")
+		if not head then return spots end
+		for _ = 1, CFG.Samples do
+			local a = math.random() * math.pi * 2
+			local radius = math.random(CFG.Radius[1], CFG.Radius[2])
+			local ground = FloorAt(hrp.Position + Vector3.new(math.cos(a), 0, math.sin(a)) * radius, params)
+			if ground then
+				local skip = false
+				for _, b in ipairs(bad) do
+					if (b - ground).Magnitude < 8 then skip = true break end
+				end
+				local c = ground + UP
+				if not skip and not workspace:Raycast(c, head.Position - c, params)
+					and BoxClear(c, Flat(c, hrp.Position), params) then
+					table.insert(spots, ground)
+				end
+			end
+		end
+		return spots
+	end
+
+	local function Plan(model, char, hrp, tp, feet, params, abort)
+		if tp.strict then
+			local spots = ClearSpots(char, hrp, params, tp.bad)
+			table.sort(spots, function(a, b) return (a - feet).Magnitude < (b - feet).Magnitude end)
+			local bestWps, bestLen, bestGoal
+			for i = 1, math.min(#spots, CFG.Candidates) do
+				local wps = Compute(feet, spots[i], params, abort)
+				if wps then
+					local len = wps.Partial and 100000 or 0
+					for j = 2, #wps do len += (wps[j].Position - wps[j - 1].Position).Magnitude end
+					if not bestLen or len < bestLen then bestWps, bestLen, bestGoal = wps, len, spots[i] end
+				else
+					table.insert(tp.bad, spots[i])
+				end
+				if abort() then return nil end
+			end
+			if bestWps then return bestWps, bestGoal end
+		end
+		return Compute(feet, hrp.Position, params, abort), nil
+	end
+
+	-- true = frame này đang pathfinding, false = đã thấy người chơi (để entity bay)
+	function TPath.Step(model, char, hrp, state, dt)
+		local pos = model:GetPivot().Position
+		local params = Params(model)
+		local tp = state.tp
+		local floor = FloorAt(pos, params)
+		local hover = tp and tp.hover or math.clamp(floor and pos.Y - floor.Y or 3, 2, 6)
+		local center = pos + Vector3.new(0, HALF - hover, 0)
+
+		if tp then
+			local arrived
+			if tp.strict then
+				arrived = ClearDash(model, char, hrp, center, params)
+			else
+				arrived = TPath.CanSee(model, char)
+			end
+			if arrived then
+				state.tp = nil
+				return false
+			end
+		else
+			if ClearDash(model, char, hrp, center, params) then return false end
+			local alpha = math.clamp((hrp.Position - pos).Magnitude / CFG.WaitFar, 0, 1)
+			tp = {
+				hover = hover, speed = 0, bad = {}, stuck = 0, last = pos,
+				strict = math.random() < CFG.ClearSpotChance,
+				waitUntil = os.clock() + CFG.WaitMin + (CFG.WaitMax - CFG.WaitMin) * alpha,
+				nextPlan = 0,
+			}
+			state.tp = tp
+		end
+
+		if os.clock() < tp.waitUntil then return true end
+
+		if tp.path and (hrp.Position - tp.planPos).Magnitude > CFG.Repath then tp.path = nil end
+
+		if not tp.path then
+			if not tp.busy and os.clock() >= tp.nextPlan then
+				tp.busy = true
+				local planPos = hrp.Position
+				task.spawn(function()
+					local function abort() return not model.Parent or state.tp ~= tp end
+					local ok, wps, goal = pcall(Plan, model, char, hrp, tp, pos - Vector3.new(0, hover, 0), params, abort)
+					tp.busy, tp.nextPlan = false, os.clock() + 0.3
+					if ok and wps and not abort() then
+						tp.path, tp.idx, tp.goal, tp.planPos = wps, 2, goal, planPos
+					elseif not ok then
+						warn("[TPath]", wps)
+					end
+				end)
+			end
+			return true
+		end
+
+		-- Cắt góc
+		local nxt = tp.path[tp.idx + 1]
+		if nxt and math.abs(nxt.Position.Y - (pos.Y - hover)) < 1.5
+			and BoxClear(center, Flat(pos, nxt.Position), params) then
+			tp.idx += 1
+		end
+
+		local wp = tp.path[tp.idx]
+		if not wp then
+			tp.path = nil
+			return true
+		end
+
+		local flat = Flat(pos, wp.Position)
+		tp.speed = math.min(tp.speed + CFG.Accel * dt, CFG.Speed)
+		local len = tp.speed * dt
+		local newPos
+		if flat.Magnitude <= len then
+			newPos = Vector3.new(wp.Position.X, pos.Y, wp.Position.Z)
+			tp.idx += 1
+		else
+			newPos = pos + flat.Unit * len
+		end
+
+		local ground = FloorAt(newPos, params)
+		if ground then
+			local y = newPos.Y + (ground.Y + hover - newPos.Y) * math.min(dt * 10, 1)
+			newPos = Vector3.new(newPos.X, y, newPos.Z)
+		end
+
+		local look = model:GetPivot().LookVector
+		local face = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude > 0.1 then face = face:Lerp(flat.Unit, math.min(dt * 10, 1)) end
+		if face.Magnitude > 0.01 then
+			model:PivotTo(CFrame.lookAt(newPos, newPos + face))
+		else
+			model:PivotTo(model:GetPivot().Rotation + newPos)
+		end
+
+		-- Chống kẹt
+		tp.stuck += dt
+		if tp.stuck >= 0.6 then
+			if (newPos - tp.last).Magnitude < 1 then
+				if tp.goal then table.insert(tp.bad, tp.goal) end
+				tp.path = nil
+			end
+			tp.stuck, tp.last = 0, newPos
+		end
+		return true
+	end
 end
 
 local function free(p)
@@ -2068,6 +2362,7 @@ end)
 local function ResetMotion()
 	state.lerpChase, state.pathChase, state.fly = false, false, false
 	state.chasePath, state.pathIdx, state.flyAt, state.flyDir = nil, 1, nil, nil
+		state.tp = nil
 end
 
 Slam = function(k)
@@ -2176,13 +2471,13 @@ local function ChaseStep(dt, hrp)
 	local pivot = model:GetPivot()
 	local now = os.clock()
 	local dist = (hrp.Position - pivot.Position).Magnitude
+	local char = hrp.Parent
 
-	if dist <= 4 and not state.lerpChase then
-		state.lerpChase, state.fly = true, false
+	if dist <= 4 and not state.lerpChase and TPath.CanSee(model, char) then
+		state.lerpChase, state.fly, state.tp = true, false, nil
 	end
 
 	if state.lerpChase then
-		state.pathChase, state.chasePath = false, nil
 		if dist > 2 then
 			local pos = pivot.Position + (hrp.Position - pivot.Position).Unit * math.min(60 * dt, dist - 2)
 			model:PivotTo(CFrame.lookAt(pos, hrp.Position))
@@ -2190,45 +2485,13 @@ local function ChaseStep(dt, hrp)
 		return
 	end
 
-	if dist > 50 then
-		state.pathChase = true
-	elseif dist < 10 then
-		state.pathChase, state.chasePath, state.pathIdx = false, nil, 1
-		state.fly, state.flyAt = false, now
-	end
-
-	if state.pathChase then
-		state.fly = false
-		if not state.pathSearching and now >= state.nextPath then
-			state.nextPath = now + 0.15
-			state.pathSearching = true
-			local char, goal, forOwner = hrp.Parent, hrp.Position, owner
-			task.spawn(function()
-				local newPath = GetFlyPath(model, char, goal)
-				if model.Parent and state.chasing and state.pathChase and owner == forOwner and newPath then
-					state.chasePath, state.pathIdx = newPath, 1
-				end
-				state.pathSearching = false
-			end)
+	-- đang không bay thì kiểm tra có cần đi vòng không
+	if not state.fly then
+		if TPath.Step(model, char, hrp, state, dt) then
+			state.flyAt = nil
+			return
 		end
-
-		local path = state.chasePath
-		local target = path and path[state.pathIdx]
-		if target then
-			local pos = model:GetPivot().Position
-			local delta = target - pos
-			if delta.Magnitude <= 0.5 then
-				state.pathIdx += 1
-				if state.pathIdx > #path then
-					FlingNearby(model)
-					state.chasePath = nil
-				end
-			else
-				local nextPos = pos + delta.Unit * math.min(30 * dt, delta.Magnitude)
-				model:PivotTo(CFrame.lookAt(nextPos, target))
-			end
-		end
-		return
+		pivot = model:GetPivot()
 	end
 
 	state.flyAt = state.flyAt or now
@@ -2250,7 +2513,7 @@ local function ChaseStep(dt, hrp)
 		result = workspace:Raycast(origin, remain, params)
 		if not result then break end
 		if result.Instance.Transparency < 1 then break end
-		params.FilterDescendantsInstances = {model, result.Instance}
+		params:AddToFilter(result.Instance)
 		origin = result.Position + dir * 0.01
 		remain = step - (origin - pivot.Position)
 		if remain:Dot(dir) <= 0 then
@@ -2316,7 +2579,7 @@ local function RunChase()
 					ChaseStep(dt, hrp)
 
 					local part = model:FindFirstChildWhichIsA("BasePart", true)
-					if part and (hrp.Position - part.Position).Magnitude < 8 then
+					if part and (hrp.Position - part.Position).Magnitude < 8 and TPath.CanSee(model, hrp.Parent) then
 						closeTime += dt
 						if closeTime >= 3 and not state.hit then
 							state.hit = true
@@ -2387,7 +2650,8 @@ task.spawn(function()
 			local room = state.room
 			local _, _, hrp = LocalParts()
 			if room and room.Parent and hrp and Eligible(me) and not model:GetAttribute("Paused")
-				and InsideRoom(room, model:GetPivot().Position) and InsideRoom(room, hrp.Position) then
+								and InsideRoom(room, model:GetPivot().Position) and InsideRoom(room, hrp.Position)
+				and TPath.CanSee(model, LocalPlayer.Character) then
 				SetOwner(me)
 			end
 		end
