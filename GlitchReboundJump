@@ -1,0 +1,719 @@
+--// REBOUND - BERSERK (Variant 2, client-sided)
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local ContentProvider = game:GetService("ContentProvider")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+
+local GUI_URL = "https://raw.githubusercontent.com/lynguyen26031993-design/-u/refs/heads/main/Place_131351567799504_Frame_Jumpscare_Rebound_1786210706.txt"
+local GUI_FILE = "uuduuu"
+local SOUND_ID = "rbxassetid://109582246349306"
+
+local UPDATE_BIND = "ReboundBerserk_Update"
+local UNDO_BIND = "ReboundBerserk_CameraUndo"
+
+local BERSERK_AT = 0.75
+local INTERRUPT_AT = 3.4
+local WARP_AT = 3.8
+local RUSH_AT = 4.15
+local OVERWHELM_AT = 5.35
+local IMPACT_AT = 5.75
+local KILL_AT = 6.05
+local END_AT = 7.45
+
+local environment = (getgenv and getgenv()) or _G
+if environment.ReboundCleanup then
+	pcall(environment.ReboundCleanup)
+end
+
+local player = Players.LocalPlayer
+local mainUI = player:WaitForChild("PlayerGui"):WaitForChild("MainUI", 10)
+if not mainUI then
+	return
+end
+
+---------------------------------------------------------------- Loading
+
+local function LoadGUI()
+	if not isfile(GUI_FILE) then
+		writefile(GUI_FILE, game:HttpGet(GUI_URL))
+	end
+	local objects = game:GetObjects(getcustomasset(GUI_FILE))
+	if not objects or #objects == 0 then
+		return
+	end
+	for _, object in ipairs(objects) do
+		object.Parent = mainUI
+	end
+end
+
+local rebound = mainUI:FindFirstChild("Jumpscare_Rebound")
+if not rebound then
+	local ok, err = pcall(LoadGUI)
+	if not ok then
+		warn("[Berserk] GUI load failed:", err)
+	end
+	rebound = mainUI:FindFirstChild("Jumpscare_Rebound")
+end
+if not rebound then
+	return
+end
+
+local static = rebound:FindFirstChild("Static")
+local reb = rebound:FindFirstChild("reb")
+local js = reb and reb:FindFirstChild("Js")
+if not static or not reb or not js then
+	return
+end
+local shakeScript = reb:FindFirstChild("Shake")
+if shakeScript and shakeScript:IsA("BaseScript") then
+	shakeScript.Enabled = false
+end
+
+js.SoundId = SOUND_ID
+js.Looped = false
+task.spawn(function()
+	pcall(ContentProvider.PreloadAsync, ContentProvider, { js })
+end)
+
+---------------------------------------------------------------- State
+
+local rng = Random.new()
+local mainSound = SoundService:FindFirstChild("Main")
+local mainVolume = mainSound and mainSound.Volume
+
+local staticImages = { "rbxassetid://236777652", "rbxassetid://236543215" }
+
+local finished, killed, fading = false, false, false
+local elapsed, corruption = 0, 0
+local connections, tweens, temporary = {}, {}, {}
+local stage = ""
+
+-- Current look of the main image (width and height in screen-height units)
+local look = {
+	x = 0.5, y = 0.5, w = 0.35, h = 0.32, rotation = 0,
+	color = Color3.new(1, 1, 1), alpha = 0, visible = false,
+}
+
+local engine = {
+	personality = "ERRATIC",
+	switchAt = 0,
+	freezeUntil = 0,
+	nextChange = 0,
+	velocity = Vector2.new(1.5, -1),
+	spin = 400,
+	anchor = Vector2.new(0.5, 0.5),
+	targetW = 0.35,
+	targetH = 0.32,
+}
+
+local timers = { color = 0, static = 0, ghost = 0, sound = 0, fragment = 1.2 }
+local fragmentUntil, splitAmount = 0, 0
+
+local cam = {
+	position = Vector3.zero, velocity = Vector3.zero,
+	roll = 0, rollVelocity = 0, shake = 0,
+	base = nil, applied = nil, fov = nil, fovApplied = nil, punch = 0,
+}
+
+---------------------------------------------------------------- Helpers
+
+local function range(a, b)
+	return rng:NextNumber(a, b)
+end
+
+local function chance(p)
+	return rng:NextNumber() < p
+end
+
+local function sign()
+	return chance(0.5) and -1 or 1
+end
+
+local function screenSize()
+	local size = rebound.AbsoluteSize
+	if size.X > 0 and size.Y > 0 then
+		return size
+	end
+	return workspace.CurrentCamera.ViewportSize
+end
+
+---------------------------------------------------------------- Temporary objects
+
+local function copyImage(parent, zIndex)
+	local wasArchivable = reb.Archivable
+	reb.Archivable = true
+	local copy = reb:Clone()
+	reb.Archivable = wasArchivable
+	for _, child in ipairs(copy:GetDescendants()) do
+		if child:IsA("Sound") or child:IsA("LuaSourceContainer") then
+			child:Destroy()
+		end
+	end
+	copy.Name = "BerserkCopy"
+	copy.ZIndex = zIndex
+	copy.BackgroundTransparency = 1
+	copy.Visible = false
+	copy.Parent = parent
+	table.insert(temporary, copy)
+	return copy
+end
+
+local baseZ = static.ZIndex
+reb.ZIndex = baseZ + 3
+
+local ghosts = {}
+for i = 1, 4 do
+	ghosts[i] = copyImage(rebound, baseZ + 1)
+end
+local redSplit = copyImage(rebound, baseZ + 2)
+local cyanSplit = copyImage(rebound, baseZ + 2)
+
+local slices = {}
+for i = 1, 7 do
+	local frame = Instance.new("Frame")
+	frame.Name = "BerserkSlice"
+	frame.BackgroundTransparency = 1
+	frame.BorderSizePixel = 0
+	frame.ClipsDescendants = true
+	frame.ZIndex = baseZ + 4
+	frame.Visible = false
+	frame.Parent = rebound
+	table.insert(temporary, frame)
+	slices[i] = { frame = frame, image = copyImage(frame, baseZ + 5), shift = 0 }
+end
+
+local echo = js:Clone()
+echo.Name = "BerserkEcho"
+echo.Volume = js.Volume * 0.5
+echo.Parent = reb
+table.insert(temporary, echo)
+
+---------------------------------------------------------------- Camera (spring profile)
+
+local function undoCamera()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	if cam.applied and camera.CFrame == cam.applied then
+		camera.CFrame = cam.base
+	end
+	if cam.fovApplied and math.abs(camera.FieldOfView - cam.fovApplied) < 0.01 then
+		camera.FieldOfView = cam.fov
+	end
+	cam.applied, cam.fovApplied = nil, nil
+end
+
+local function kick(strength)
+	local angle = range(0, math.pi * 2)
+	cam.velocity += Vector3.new(math.cos(angle), math.sin(angle), 0) * strength * 9
+	cam.rollVelocity += sign() * strength * 3
+	cam.shake = math.min(cam.shake + strength * 0.5, 1)
+end
+
+local function updateCamera(dt)
+	-- Underdamped springs give an overshooting, nonlinear recovery
+	cam.velocity += (-cam.position * 260 - cam.velocity * 11) * dt
+	cam.position += cam.velocity * dt
+	cam.rollVelocity += (-cam.roll * 190 - cam.rollVelocity * 8) * dt
+	cam.roll += cam.rollVelocity * dt
+	cam.shake *= math.exp(-5 * dt)
+	cam.punch *= math.exp(-7 * dt)
+
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	local tilt, pull = 0, 0
+	if stage == "rush" or stage == "overwhelm" then
+		local p = math.clamp((elapsed - RUSH_AT) / (IMPACT_AT - RUSH_AT), 0, 1)
+		tilt = math.rad(14) * p * p * math.sin(p * 9)
+		pull = -22 * p * p -- slow tunnel zoom during the final sequence
+		cam.shake = math.max(cam.shake, p * p * 0.7)
+	end
+
+	local t = elapsed * 37
+	cam.base = camera.CFrame
+	camera.CFrame = cam.base
+		* CFrame.new(cam.position)
+		* CFrame.Angles(
+			math.noise(t, 2.1) * cam.shake * 0.08,
+			math.noise(t, 6.4) * cam.shake * 0.08,
+			cam.roll * 0.35 + tilt
+		)
+	cam.applied = camera.CFrame
+
+	cam.fov = camera.FieldOfView
+	camera.FieldOfView = math.clamp(cam.fov + pull + cam.punch, 30, 110)
+	cam.fovApplied = camera.FieldOfView
+end
+
+---------------------------------------------------------------- Audio
+
+local function play(sound, speed, position)
+	sound:Stop()
+	sound.PlaybackSpeed = speed
+	sound:Play()
+	sound.TimePosition = position
+end
+
+local function silence()
+	js:Stop()
+	echo:Stop()
+end
+
+local function updateAudio()
+	if elapsed < timers.sound then
+		return
+	end
+	local p = engine.personality
+	local interval, speed, position
+	if p == "ERRATIC" then
+		interval, speed, position = range(0.2, 0.4), range(0.8, 1.15), range(0.1, 0.5)
+	elseif p == "DISTORTED" then
+		interval, speed, position = range(0.32, 0.55), range(0.4, 0.65), range(0.2, 0.35)
+	else
+		interval, speed, position = range(0.07, 0.13), range(1.25, 1.7), 0.3 -- stutter
+	end
+	play(js, speed, position)
+	if corruption > 0.55 and p ~= "ERRATIC" and chance(0.5) then
+		play(echo, speed * 0.72, position)
+	end
+	kick(0.2 + corruption * 0.6)
+	timers.sound = elapsed + interval * (1 - 0.35 * corruption)
+end
+
+---------------------------------------------------------------- Movement engine
+
+local function switchPersonality()
+	local names = { "ERRATIC", "DISTORTED", "OVERLOAD" }
+	local index = table.find(names, engine.personality)
+	engine.personality = names[(index - 1 + rng:NextInteger(1, 2)) % 3 + 1]
+	engine.switchAt = elapsed + range(0.18, 0.6)
+	engine.anchor = Vector2.new(range(0.3, 0.7), range(0.3, 0.7))
+	engine.nextChange = 0
+	timers.sound = 0
+	splitAmount = 0.015 + 0.05 * corruption
+	if chance(0.35) then
+		engine.freezeUntil = elapsed + range(0.06, 0.14)
+	end
+end
+
+local function updateBerserk(dt)
+	if elapsed >= engine.switchAt then
+		switchPersonality()
+	end
+	if elapsed < engine.freezeUntil then
+		return
+	end
+
+	local e, c = engine, corruption
+
+	if e.personality == "ERRATIC" then
+		if elapsed >= e.nextChange then
+			local angle = range(0, math.pi * 2)
+			e.velocity = Vector2.new(math.cos(angle), math.sin(angle)) * range(0.6, 1.8 + 2.4 * c)
+			e.spin = sign() * range(200, 700 + 1100 * c)
+			e.targetW = range(0.25, 0.45 + 0.25 * c)
+			e.targetH = e.targetW * range(0.75, 1.2)
+			e.nextChange = elapsed + range(0.05, 0.16)
+		end
+		look.x += e.velocity.X * dt
+		look.y += e.velocity.Y * dt
+		if look.x < 0.1 or look.x > 0.9 then
+			e.velocity = Vector2.new(-e.velocity.X, e.velocity.Y)
+			look.x = math.clamp(look.x, 0.1, 0.9)
+		end
+		if look.y < 0.1 or look.y > 0.9 then
+			e.velocity = Vector2.new(e.velocity.X, -e.velocity.Y)
+			look.y = math.clamp(look.y, 0.1, 0.9)
+		end
+		look.rotation += e.spin * dt
+	elseif e.personality == "DISTORTED" then
+		if elapsed >= e.nextChange then
+			if chance(0.5) then
+				e.targetW, e.targetH = range(0.7, 0.9 + 0.7 * c), range(0.06, 0.16)
+			else
+				e.targetW, e.targetH = range(0.07, 0.18), range(0.6, 0.8 + 0.4 * c)
+			end
+			e.anchor += Vector2.new(range(-0.08, 0.08), range(-0.08, 0.08))
+			look.rotation = range(-25, 25) * (1 + 2 * c)
+			e.nextChange = elapsed + range(0.08, 0.22)
+		end
+		local tremble = 0.008 + 0.035 * c
+		look.x = math.clamp(e.anchor.X + range(-tremble, tremble), 0.15, 0.85)
+		look.y = math.clamp(e.anchor.Y + range(-tremble, tremble), 0.15, 0.85)
+	else -- OVERLOAD
+		if elapsed >= e.nextChange then
+			local angle, radius = range(0, math.pi * 2), range(0.05, 0.2 + 0.2 * c)
+			look.x = 0.5 + math.cos(angle) * radius
+			look.y = 0.5 + math.sin(angle) * radius
+			look.rotation = rng:NextInteger(-4, 4) * 45
+			e.targetW = range(0.2, 0.5 + 0.4 * c)
+			e.targetH = range(0.2, 0.5 + 0.4 * c)
+			look.w, look.h = e.targetW, e.targetH
+			e.nextChange = elapsed + range(0.035, 0.08)
+		end
+	end
+
+	local rate = 1 - math.exp(-30 * dt)
+	look.w += (e.targetW - look.w) * rate
+	look.h += (e.targetH - look.h) * rate
+
+	if elapsed >= timers.fragment then
+		fragmentUntil = elapsed + range(0.06, 0.08 + 0.12 * c)
+		timers.fragment = elapsed + range(0.35, 0.8) * (1.4 - c)
+		for _, slice in ipairs(slices) do
+			slice.shift = range(-0.12, 0.12) * (0.3 + c)
+		end
+	end
+end
+
+---------------------------------------------------------------- Color and static
+
+local function updateColor()
+	if elapsed < timers.color then
+		return
+	end
+	local hue = range(0.5, 0.63)
+	if chance(corruption * 0.45) then
+		hue = chance(0.5) and range(0.75, 0.92) or 0
+	end
+	local value = chance(corruption * 0.3) and range(0.25, 0.55) or 1
+	look.color = Color3.fromHSV(hue, range(0.1, 0.4 + 0.55 * corruption), value)
+	look.alpha = chance(corruption * 0.3) and range(0.25, 0.65) or 0
+	timers.color = elapsed + range(0.04, 0.18 - 0.12 * corruption)
+end
+
+local function updateStatic()
+	if elapsed < timers.static then
+		return
+	end
+	local hit = chance(0.15 + 0.5 * corruption)
+	static.Image = staticImages[rng:NextInteger(1, 2)]
+	static.Rotation = chance(0.5) and 180 or 0
+	static.ImageTransparency = hit and range(0.3, 0.6) or range(0.8, 0.95)
+	static.BackgroundColor3 = hit
+		and Color3.fromHSV(range(0.55, 0.75), 0.9, range(0.2, 0.5))
+		or Color3.fromRGB(2, 4, 14)
+	timers.static = elapsed + range(0.04, 0.22 - 0.16 * corruption)
+end
+
+---------------------------------------------------------------- Rendering
+
+local function place(image, x, y, w, h, rotation, color, alpha)
+	image.Position = UDim2.fromScale(x, y)
+	image.Size = UDim2.fromOffset(w, h)
+	image.Rotation = rotation
+	image.ImageColor3 = color
+	image.ImageTransparency = alpha
+	image.Visible = true
+end
+
+local function render(dt)
+	local screen = screenSize()
+	local w, h = look.w * screen.Y, look.h * screen.Y
+	local fragmented = look.visible and elapsed < fragmentUntil
+	local whole = look.visible and not fragmented
+
+	-- Silhouette trail: each ghost takes the previous one's state
+	if elapsed >= timers.ghost then
+		for i = #ghosts, 1, -1 do
+			local source = i == 1 and reb or ghosts[i - 1]
+			local ghost = ghosts[i]
+			ghost.Position, ghost.Size, ghost.Rotation = source.Position, source.Size, source.Rotation
+			ghost.ImageColor3 = Color3.fromRGB(30, 60 + i * 20, 255)
+			ghost.ImageTransparency = 0.45 + i * 0.12
+			ghost.Visible = whole and corruption > 0.2
+		end
+		timers.ghost = elapsed + 0.045
+	end
+
+	if whole then
+		place(reb, look.x, look.y, w, h, look.rotation, look.color, look.alpha)
+	end
+	reb.Visible = whole
+
+	splitAmount *= math.exp(-6 * dt)
+	local split = splitAmount + 0.004 + 0.012 * corruption
+	if whole and corruption > 0.1 then
+		place(redSplit, look.x - split, look.y, w, h, look.rotation - 3, Color3.new(1, 0, 0), 0.55)
+		place(cyanSplit, look.x + split, look.y + split * 0.4, w, h, look.rotation + 3, Color3.new(0, 1, 1), 0.55)
+	else
+		redSplit.Visible, cyanSplit.Visible = false, false
+	end
+
+	local sliceHeight = h / #slices
+	local left, top = look.x * screen.X - w / 2, look.y * screen.Y - h / 2
+	for i, slice in ipairs(slices) do
+		slice.frame.Visible = fragmented
+		if fragmented then
+			local offset = (i - 1) * sliceHeight
+			slice.frame.Position = UDim2.fromOffset(left + slice.shift * screen.X, top + offset)
+			slice.frame.Size = UDim2.fromOffset(w, math.ceil(sliceHeight))
+			local image = slice.image
+			image.AnchorPoint = Vector2.new(0.5, 0.5)
+			image.Position = UDim2.fromOffset(w / 2, h / 2 - offset)
+			image.Size = UDim2.fromOffset(w, h)
+			image.Rotation = 0
+			image.ImageColor3 = i % 3 == 0 and Color3.fromRGB(0, 255, 255) or look.color
+			image.ImageTransparency = 0
+			image.Visible = true
+		end
+	end
+end
+
+---------------------------------------------------------------- Sequences
+
+local function introduction()
+	static.BackgroundColor3 = Color3.new(0, 0, 0)
+	static.ImageTransparency = (elapsed % 0.14 < 0.07) and 0.35 or 0.85
+	static.Image = staticImages[elapsed % 0.2 < 0.1 and 1 or 2]
+	look.visible = false
+	look.color, look.alpha = Color3.fromRGB(170, 220, 255), 0
+
+	if elapsed > 0.12 and elapsed < 0.24 then
+		look.visible = true
+		look.x, look.y, look.w, look.h, look.rotation = 0.14, 0.78, 0.18, 0.15, 90
+	elseif elapsed > 0.34 and elapsed < 0.55 then
+		local step = math.floor((elapsed - 0.34) / 0.07)
+		look.visible = true
+		look.x = ({ 0.86, 0.22, 0.65 })[step + 1] or 0.65
+		look.y = ({ 0.2, 0.45, 0.75 })[step + 1] or 0.75
+		look.w, look.h = step == 1 and 0.9 or 0.3, step == 1 and 0.1 or 0.45
+		look.rotation = step * -70
+	elseif elapsed >= 0.55 then
+		look.visible = true
+		look.x, look.y, look.w, look.h, look.rotation = 0.5, 0.5, 0.42, 0.38, 0
+		if fragmentUntil < elapsed then
+			fragmentUntil = BERSERK_AT
+			for i, slice in ipairs(slices) do
+				slice.shift = (i % 2 == 0 and 1 or -1) * range(0.04, 0.18)
+			end
+		end
+	end
+end
+
+local function enter(name)
+	if stage == name then
+		return false
+	end
+	stage = name
+	return true
+end
+
+local function finale()
+	if elapsed < WARP_AT then
+		-- Dead silence: tiny, centered, completely still
+		if enter("interrupt") then
+			silence()
+			fragmentUntil = 0
+			static.BackgroundColor3 = Color3.new(0, 0, 0)
+			static.ImageTransparency = 1
+			look.x, look.y, look.w, look.h, look.rotation = 0.5, 0.5, 0.13, 0.12, 0
+			look.color, look.alpha = Color3.fromRGB(150, 170, 200), 0
+		end
+	elseif elapsed < RUSH_AT then
+		-- Unexpected warp: the image is pulled into a wire, then a pillar
+		if enter("warp") then
+			play(js, 0.35, 0.2)
+			kick(0.8)
+		end
+		local p = (elapsed - WARP_AT) / (RUSH_AT - WARP_AT)
+		if p < 0.5 then
+			look.w, look.h = 0.13 + p * 3, math.max(0.12 - p * 0.22, 0.012)
+		else
+			look.w, look.h = 0.04, 0.12 + (p - 0.5) * 2.2
+		end
+		look.color = Color3.new(1, 1, 1)
+		splitAmount = 0.06 * p
+	elseif elapsed < OVERWHELM_AT then
+		-- Stepped rush: accelerating jumps instead of a smooth zoom
+		local p = (elapsed - RUSH_AT) / (OVERWHELM_AT - RUSH_AT)
+		local step = math.floor(p ^ 2.2 * 9)
+		if enter("rush") or step ~= engine.step then
+			engine.step = step
+			play(js, 0.7 + step * 0.11, 0.28)
+			kick(0.25 + step * 0.09)
+			cam.punch = 3 + step
+			look.w = 0.24 * 1.33 ^ step
+			look.h = look.w * range(0.75, 1.15)
+			look.rotation = (step % 2 == 0 and 1 or -1) * (5 + step * range(3, 6))
+			look.color = step % 2 == 0 and Color3.fromRGB(120, 210, 255) or Color3.fromRGB(190, 90, 255)
+			if step % 3 == 2 then
+				fragmentUntil = elapsed + 0.06
+				for _, slice in ipairs(slices) do
+					slice.shift = range(-0.14, 0.14)
+				end
+			end
+		end
+		look.x = 0.5 + range(-0.008, 0.008) * step
+		look.y = 0.5 + range(-0.008, 0.008) * step
+	elseif elapsed < IMPACT_AT then
+		-- Full screen overload
+		if enter("overwhelm") then
+			play(js, 1.6, 0.3)
+			play(echo, 0.55, 0.2)
+			kick(1.5)
+			fragmentUntil = 0
+		end
+		look.w, look.h = range(2.8, 3.8), range(2.6, 3.6)
+		look.x, look.y = range(0.4, 0.6), range(0.38, 0.62)
+		look.rotation = range(-28, 28)
+		if elapsed >= timers.color then
+			look.color = chance(0.5) and Color3.fromRGB(40, 90, 255) or Color3.fromRGB(255, 255, 255)
+			timers.color = elapsed + 0.09
+		end
+	else
+		-- Final impact: collapse into a line like a dying screen
+		if enter("impact") then
+			silence()
+			play(js, 0.3, 0.25)
+			kick(1.6)
+			cam.punch = 20
+			static.BackgroundColor3 = Color3.new(0, 0, 0)
+			static.ImageTransparency = 1
+			corruption = 0
+			for _, ghost in ipairs(ghosts) do
+				ghost.Visible = false
+			end
+		end
+		local p = math.clamp((elapsed - IMPACT_AT) / 0.22, 0, 1)
+		look.x, look.y, look.rotation = 0.5, 0.5, 0
+		look.w = p < 1 and 3 + p or 0.01
+		look.h = math.max(3 * (1 - p) ^ 4, 0.006)
+		look.color, look.alpha = Color3.new(1, 1, 1), 0
+		look.visible = elapsed < IMPACT_AT + 0.26
+	end
+end
+
+---------------------------------------------------------------- Cleanup
+
+local function cleanup()
+	if finished then
+		return
+	end
+	finished = true
+	RunService:UnbindFromRenderStep(UPDATE_BIND)
+	RunService:UnbindFromRenderStep(UNDO_BIND)
+	undoCamera()
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+	for _, tween in ipairs(tweens) do
+		tween:Cancel()
+	end
+	silence()
+	for _, object in ipairs(temporary) do
+		object:Destroy()
+	end
+	if mainSound then
+		mainSound.Volume = mainVolume
+	end
+	rebound:Destroy()
+	environment.ReboundCleanup = nil
+end
+
+local function terminate()
+	fading, killed = true, true
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.Health = 0
+	end
+	local info = TweenInfo.new(1.1)
+	local goals = {
+		{ rebound, { BackgroundTransparency = 1 } },
+		{ static, { BackgroundTransparency = 1, ImageTransparency = 1 } },
+		{ js, { Volume = 0 } },
+	}
+	for _, entry in ipairs(goals) do
+		local tween = TweenService:Create(entry[1], info, entry[2])
+		table.insert(tweens, tween)
+		tween:Play()
+	end
+end
+
+---------------------------------------------------------------- Main loop
+
+local function step(dt)
+	dt = math.min(dt, 1 / 30)
+	elapsed += dt
+
+	if not fading then
+		if elapsed < BERSERK_AT then
+			introduction()
+		elseif elapsed < INTERRUPT_AT then
+			enter("berserk")
+			corruption = ((elapsed - BERSERK_AT) / (INTERRUPT_AT - BERSERK_AT)) ^ 1.4
+			look.visible = true
+			updateBerserk(dt)
+			updateColor()
+			updateStatic()
+			updateAudio()
+		else
+			corruption = stage == "impact" and 0 or 1
+			if elapsed >= RUSH_AT and elapsed < IMPACT_AT then
+				updateStatic()
+			end
+			finale()
+		end
+		render(dt)
+		if elapsed >= KILL_AT then
+			terminate()
+		end
+	end
+
+	updateCamera(dt)
+
+	if elapsed >= END_AT then
+		cleanup()
+		pcall(function()
+			script:Destroy()
+		end)
+	end
+end
+
+---------------------------------------------------------------- Start
+
+environment.ReboundCleanup = cleanup
+if mainSound then
+	mainSound.Volume = 0
+end
+
+rebound.Visible = true
+static.BackgroundTransparency = 0
+static.ImageTransparency = 1
+reb.AnchorPoint = Vector2.new(0.5, 0.5)
+reb.ScaleType = Enum.ScaleType.Stretch
+reb.Visible = false
+for _, object in ipairs(temporary) do
+	if object:IsA("ImageLabel") then
+		object.AnchorPoint = Vector2.new(0.5, 0.5)
+		object.ScaleType = Enum.ScaleType.Stretch
+	end
+end
+play(js, 1.8, 0.3)
+
+table.insert(connections, player.CharacterAdded:Connect(function()
+	if not killed then
+		cleanup()
+	end
+end))
+table.insert(connections, rebound.AncestryChanged:Connect(function()
+	if not rebound:IsDescendantOf(game) then
+		cleanup()
+	end
+end))
+
+RunService:BindToRenderStep(UNDO_BIND, Enum.RenderPriority.Camera.Value - 1, undoCamera)
+RunService:BindToRenderStep(UPDATE_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local ok, err = pcall(step, dt)
+	if not ok then
+		warn("[Berserk] Animation error:", err)
+		cleanup()
+	end
+end)
